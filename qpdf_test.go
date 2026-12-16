@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // qpdf (Apache-2.0) is used only as an external test oracle to produce

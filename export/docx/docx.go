@@ -22,8 +22,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/khanshahan/sarek_pdf/export/xmlexport"
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/export/xmlexport"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // Options controls DOCX output.

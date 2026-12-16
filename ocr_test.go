@@ -9,11 +9,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/khanshahan/sarek_pdf/export/docx"
-	"github.com/khanshahan/sarek_pdf/export/xmlexport"
-	"github.com/khanshahan/sarek_pdf/internal/testpdf"
-	"github.com/khanshahan/sarek_pdf/model"
-	"github.com/khanshahan/sarek_pdf/ocr"
+	"github.com/Trace-Arc/sarek_pdf/export/docx"
+	"github.com/Trace-Arc/sarek_pdf/export/xmlexport"
+	"github.com/Trace-Arc/sarek_pdf/internal/testpdf"
+	"github.com/Trace-Arc/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/ocr"
 )
 
 // fakeOCR returns fixed lines in pixel coordinates of a 1000×1300 scan.

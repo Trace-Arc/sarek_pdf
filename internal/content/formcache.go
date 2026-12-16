@@ -3,7 +3,7 @@ package content
 import (
 	"sync"
 
-	"github.com/khanshahan/sarek_pdf/internal/pdf"
+	"github.com/Trace-Arc/sarek_pdf/internal/pdf"
 )
 
 // FormCache caches decoded form XObject content per document so that

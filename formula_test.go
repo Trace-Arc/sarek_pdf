@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/khanshahan/sarek_pdf/internal/testpdf"
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/internal/testpdf"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // formulaPDF typesets, glyph by glyph as TeX would:

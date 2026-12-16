@@ -3,7 +3,7 @@ package sarekpdf
 import (
 	"math"
 
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // linkContinuedTables links a table that ends a page with a table that

@@ -26,8 +26,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/khanshahan/sarek_pdf/export/docx"
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/export/docx"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // Options controls Markdown output.

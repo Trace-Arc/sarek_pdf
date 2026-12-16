@@ -8,7 +8,7 @@ import (
 	"image"
 	"path/filepath"
 
-	"github.com/khanshahan/sarek_pdf/ocr"
+	"github.com/Trace-Arc/sarek_pdf/ocr"
 )
 
 // ErrNotCompiled is returned in builds without the "onnx" tag.

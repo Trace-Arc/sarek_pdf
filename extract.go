@@ -8,11 +8,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/khanshahan/sarek_pdf/correct"
-	"github.com/khanshahan/sarek_pdf/internal/content"
-	"github.com/khanshahan/sarek_pdf/internal/images"
-	"github.com/khanshahan/sarek_pdf/internal/layout"
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/correct"
+	"github.com/Trace-Arc/sarek_pdf/internal/content"
+	"github.com/Trace-Arc/sarek_pdf/internal/images"
+	"github.com/Trace-Arc/sarek_pdf/internal/layout"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 var glyphPool = sync.Pool{New: func() any { b := make([]content.Glyph, 0, 4096); return &b }}

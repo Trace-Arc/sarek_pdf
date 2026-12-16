@@ -5,9 +5,9 @@ import (
 	"context"
 	"math"
 
-	"github.com/khanshahan/sarek_pdf/internal/font"
-	"github.com/khanshahan/sarek_pdf/internal/pdf"
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/internal/font"
+	"github.com/Trace-Arc/sarek_pdf/internal/pdf"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // Glyph is a positioned character in display space.

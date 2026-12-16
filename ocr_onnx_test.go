@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/khanshahan/sarek_pdf/internal/testpdf"
-	"github.com/khanshahan/sarek_pdf/model"
-	"github.com/khanshahan/sarek_pdf/ocr"
-	"github.com/khanshahan/sarek_pdf/ocr/paddle"
+	"github.com/Trace-Arc/sarek_pdf/internal/testpdf"
+	"github.com/Trace-Arc/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/ocr"
+	"github.com/Trace-Arc/sarek_pdf/ocr/paddle"
 )
 
 // TestPaddleOCRScan runs the real PaddleOCR engine on a rendered 3-column

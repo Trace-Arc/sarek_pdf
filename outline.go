@@ -1,8 +1,8 @@
 package sarekpdf
 
 import (
-	"github.com/khanshahan/sarek_pdf/internal/pdf"
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/internal/pdf"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // Outline returns the document's bookmarks (author-defined headings).

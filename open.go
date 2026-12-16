@@ -24,12 +24,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/khanshahan/sarek_pdf/correct"
-	"github.com/khanshahan/sarek_pdf/internal/content"
-	"github.com/khanshahan/sarek_pdf/internal/font"
-	"github.com/khanshahan/sarek_pdf/internal/pdf"
-	"github.com/khanshahan/sarek_pdf/model"
-	"github.com/khanshahan/sarek_pdf/ocr"
+	"github.com/Trace-Arc/sarek_pdf/correct"
+	"github.com/Trace-Arc/sarek_pdf/internal/content"
+	"github.com/Trace-Arc/sarek_pdf/internal/font"
+	"github.com/Trace-Arc/sarek_pdf/internal/pdf"
+	"github.com/Trace-Arc/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/ocr"
 )
 
 // ErrEncrypted is returned when the password is missing or wrong.

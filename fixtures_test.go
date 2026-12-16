@@ -1,7 +1,7 @@
 package sarekpdf
 
 import (
-	"github.com/khanshahan/sarek_pdf/internal/testpdf"
+	"github.com/Trace-Arc/sarek_pdf/internal/testpdf"
 )
 
 // samplePDF builds a two-page document exercising headings, paragraphs,

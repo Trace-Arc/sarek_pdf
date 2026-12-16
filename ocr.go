@@ -7,11 +7,11 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/khanshahan/sarek_pdf/internal/content"
-	"github.com/khanshahan/sarek_pdf/internal/images"
-	"github.com/khanshahan/sarek_pdf/internal/layout"
-	"github.com/khanshahan/sarek_pdf/model"
-	"github.com/khanshahan/sarek_pdf/ocr"
+	"github.com/Trace-Arc/sarek_pdf/internal/content"
+	"github.com/Trace-Arc/sarek_pdf/internal/images"
+	"github.com/Trace-Arc/sarek_pdf/internal/layout"
+	"github.com/Trace-Arc/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/ocr"
 )
 
 // needOCR decides whether OCR should run on a page and returns the

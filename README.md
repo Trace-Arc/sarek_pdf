@@ -30,7 +30,7 @@ High-performance, dependency-free PDF extraction for Go, Python and .NET.
 Requires Go 1.22+. There are no other dependencies.
 
 ```bash
-go get github.com/khanshahan/sarek_pdf
+go get github.com/Trace-Arc/sarek_pdf
 ```
 
 ```go
@@ -42,9 +42,9 @@ import (
 	"log"
 	"os"
 
-	sarekpdf "github.com/khanshahan/sarek_pdf"
-	"github.com/khanshahan/sarek_pdf/export/docx"
-	"github.com/khanshahan/sarek_pdf/model"
+	sarekpdf "github.com/Trace-Arc/sarek_pdf"
+	"github.com/Trace-Arc/sarek_pdf/export/docx"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 func main() {
@@ -105,7 +105,7 @@ Build the native library once (needs Go 1.22+ and a C compiler). The binding its
 uses only the Python standard library:
 
 ```bash
-git clone https://github.com/khanshahan/sarek_pdf && cd sarek_pdf
+git clone https://github.com/Trace-Arc/sarek_pdf && cd sarek_pdf
 make lib                                   # → build/libsarekpdf.dylib (.so on Linux, .dll on Windows)
 export SAREK_PDF_LIB=$PWD/build/libsarekpdf.dylib
 export PYTHONPATH=$PWD/bindings/python
@@ -141,7 +141,7 @@ A `Document` can be shared between threads.
 ### CLI
 
 ```bash
-go install github.com/khanshahan/sarek_pdf/cmd/sarekpdf@latest
+go install github.com/Trace-Arc/sarek_pdf/cmd/sarekpdf@latest
 sarekpdf info report.pdf
 sarekpdf convert -f docx -o report.docx report.pdf
 sarekpdf convert -f md   -o report.md   report.pdf          # images → report_assets/

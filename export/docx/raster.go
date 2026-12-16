@@ -8,7 +8,7 @@ import (
 	"math"
 	"sort"
 
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // rasterize renders a drawing to PNG (used as the fallback image for

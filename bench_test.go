@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/khanshahan/sarek_pdf/internal/testpdf"
+	"github.com/Trace-Arc/sarek_pdf/internal/testpdf"
 )
 
 // bigPDF builds an n-page document with dense text, a table and a figure

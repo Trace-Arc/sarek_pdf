@@ -18,7 +18,7 @@ import (
 	"sync"
 	"unicode"
 
-	"github.com/khanshahan/sarek_pdf/correct"
+	"github.com/Trace-Arc/sarek_pdf/correct"
 )
 
 // Engine generates a completion for a chat-style prompt.

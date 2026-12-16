@@ -6,8 +6,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/khanshahan/sarek_pdf/internal/content"
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/internal/content"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // Options controls layout analysis.

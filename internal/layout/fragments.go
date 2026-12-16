@@ -7,8 +7,8 @@ import (
 	"math"
 	"unicode/utf8"
 
-	"github.com/khanshahan/sarek_pdf/internal/content"
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/internal/content"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // unmapped marks glyphs whose Unicode value cannot be determined. We never

@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/khanshahan/sarek_pdf/internal/textnorm"
+	"github.com/Trace-Arc/sarek_pdf/internal/textnorm"
 )
 
 // Rules is a deterministic, dependency-free corrector. It only performs

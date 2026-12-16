@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/khanshahan/sarek_pdf/internal/testpdf"
-	"github.com/khanshahan/sarek_pdf/model"
-	"github.com/khanshahan/sarek_pdf/ocr"
+	"github.com/Trace-Arc/sarek_pdf/internal/testpdf"
+	"github.com/Trace-Arc/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/ocr"
 )
 
 // replayOCR returns detector/recogniser output recorded from the real

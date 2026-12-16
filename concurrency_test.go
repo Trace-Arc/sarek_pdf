@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/khanshahan/sarek_pdf/internal/testpdf"
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/internal/testpdf"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // Concurrent Extract calls on one document with different page sets must

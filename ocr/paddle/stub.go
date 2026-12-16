@@ -7,7 +7,7 @@ import (
 	"errors"
 	"image"
 
-	"github.com/khanshahan/sarek_pdf/ocr"
+	"github.com/Trace-Arc/sarek_pdf/ocr"
 )
 
 // ErrNotCompiled is returned when the engine is used in a build without

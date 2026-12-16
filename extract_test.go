@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 func TestExtractSample(t *testing.T) {

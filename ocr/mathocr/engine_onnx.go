@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/khanshahan/sarek_pdf/internal/ort"
-	"github.com/khanshahan/sarek_pdf/ocr"
+	"github.com/Trace-Arc/sarek_pdf/internal/ort"
+	"github.com/Trace-Arc/sarek_pdf/ocr"
 )
 
 // Options configures the engine.

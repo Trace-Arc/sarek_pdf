@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/khanshahan/sarek_pdf/internal/testpdf"
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/internal/testpdf"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // columnsPDF lays out n columns of body text, optionally under a

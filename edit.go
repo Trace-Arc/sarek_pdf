@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/khanshahan/sarek_pdf/internal/content"
-	"github.com/khanshahan/sarek_pdf/internal/pdf"
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/internal/content"
+	"github.com/Trace-Arc/sarek_pdf/internal/pdf"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // Highlight describes highlight annotations to add to a page.

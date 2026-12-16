@@ -1,3 +1,3 @@
-module github.com/khanshahan/sarek_pdf
+module github.com/Trace-Arc/sarek_pdf
 
 go 1.22

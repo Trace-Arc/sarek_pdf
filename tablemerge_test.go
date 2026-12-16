@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/khanshahan/sarek_pdf/internal/testpdf"
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/internal/testpdf"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // splitTablePDF: a table starts at the bottom of page 1 and continues at

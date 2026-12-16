@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/khanshahan/sarek_pdf/internal/testpdf"
-	"github.com/khanshahan/sarek_pdf/ocr"
-	"github.com/khanshahan/sarek_pdf/ocr/mathocr"
-	"github.com/khanshahan/sarek_pdf/ocr/paddle"
+	"github.com/Trace-Arc/sarek_pdf/internal/testpdf"
+	"github.com/Trace-Arc/sarek_pdf/ocr"
+	"github.com/Trace-Arc/sarek_pdf/ocr/mathocr"
+	"github.com/Trace-Arc/sarek_pdf/ocr/paddle"
 )
 
 // TestScannedFormulas runs text OCR and formula OCR on scanned pages.

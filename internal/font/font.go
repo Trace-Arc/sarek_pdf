@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/khanshahan/sarek_pdf/internal/pdf"
+	"github.com/Trace-Arc/sarek_pdf/internal/pdf"
 )
 
 // Font is a decoded font resource. It is immutable after Load and safe for

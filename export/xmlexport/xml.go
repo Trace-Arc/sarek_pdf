@@ -35,7 +35,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // Options controls the XML output.

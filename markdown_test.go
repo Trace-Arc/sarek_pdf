@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/khanshahan/sarek_pdf/export/docx"
-	"github.com/khanshahan/sarek_pdf/export/markdown"
-	"github.com/khanshahan/sarek_pdf/model"
-	"github.com/khanshahan/sarek_pdf/ocr"
+	"github.com/Trace-Arc/sarek_pdf/export/docx"
+	"github.com/Trace-Arc/sarek_pdf/export/markdown"
+	"github.com/Trace-Arc/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/ocr"
 )
 
 func toMarkdown(t *testing.T, res *model.Document, o markdown.Options) string {

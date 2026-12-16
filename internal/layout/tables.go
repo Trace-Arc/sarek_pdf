@@ -4,7 +4,7 @@ import (
 	"math"
 	"sort"
 
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 const (

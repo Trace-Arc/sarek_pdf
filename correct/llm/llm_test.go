@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/khanshahan/sarek_pdf/correct/llm"
-	"github.com/khanshahan/sarek_pdf/correct/llm/openai"
+	"github.com/Trace-Arc/sarek_pdf/correct/llm"
+	"github.com/Trace-Arc/sarek_pdf/correct/llm/openai"
 )
 
 // fakeServer answers like an OpenAI-compatible endpoint: it repairs a

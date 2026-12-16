@@ -117,7 +117,7 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/khanshahan/sarek_pdf/ocr"
+	"github.com/Trace-Arc/sarek_pdf/ocr"
 )
 
 // Options configures the engine.

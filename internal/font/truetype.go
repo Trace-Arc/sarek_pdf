@@ -4,7 +4,7 @@ import (
 	"encoding/binary"
 	"sync"
 
-	"github.com/khanshahan/sarek_pdf/internal/pdf"
+	"github.com/Trace-Arc/sarek_pdf/internal/pdf"
 )
 
 // sfntTable returns the named table of an sfnt font, or nil.

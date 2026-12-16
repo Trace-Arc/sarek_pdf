@@ -4,7 +4,7 @@ import (
 	"sort"
 	"unicode/utf16"
 
-	"github.com/khanshahan/sarek_pdf/internal/pdf"
+	"github.com/Trace-Arc/sarek_pdf/internal/pdf"
 )
 
 type codespace struct {

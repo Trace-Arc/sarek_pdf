@@ -5,7 +5,7 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // streamWindow is how many pages before and after a page are consulted

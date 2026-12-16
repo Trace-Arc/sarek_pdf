@@ -3,7 +3,7 @@ package docx
 import (
 	"strings"
 
-	"github.com/khanshahan/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/model"
 )
 
 // omml renders a formula tree as Office Math Markup (m: namespace), so

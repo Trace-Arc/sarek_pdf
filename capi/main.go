@@ -61,16 +61,16 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	sarekpdf "github.com/khanshahan/sarek_pdf"
-	"github.com/khanshahan/sarek_pdf/correct/llm"
-	"github.com/khanshahan/sarek_pdf/correct/llm/openai"
-	"github.com/khanshahan/sarek_pdf/export/docx"
-	"github.com/khanshahan/sarek_pdf/export/markdown"
-	"github.com/khanshahan/sarek_pdf/export/xmlexport"
-	"github.com/khanshahan/sarek_pdf/model"
-	"github.com/khanshahan/sarek_pdf/ocr"
-	"github.com/khanshahan/sarek_pdf/ocr/mathocr"
-	"github.com/khanshahan/sarek_pdf/ocr/paddle"
+	sarekpdf "github.com/Trace-Arc/sarek_pdf"
+	"github.com/Trace-Arc/sarek_pdf/correct/llm"
+	"github.com/Trace-Arc/sarek_pdf/correct/llm/openai"
+	"github.com/Trace-Arc/sarek_pdf/export/docx"
+	"github.com/Trace-Arc/sarek_pdf/export/markdown"
+	"github.com/Trace-Arc/sarek_pdf/export/xmlexport"
+	"github.com/Trace-Arc/sarek_pdf/model"
+	"github.com/Trace-Arc/sarek_pdf/ocr"
+	"github.com/Trace-Arc/sarek_pdf/ocr/mathocr"
+	"github.com/Trace-Arc/sarek_pdf/ocr/paddle"
 )
 
 // Version is the library version reported by sarek_version.
