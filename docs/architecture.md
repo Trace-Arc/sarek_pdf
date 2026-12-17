@@ -107,7 +107,7 @@ flowchart TB
 | `internal/typeset` | PDF generation, layout core: a flat tree of styled elements, text and tables is laid out into pages of positioned text runs and boxes. Block flow with collapsing margins, padding, borders and backgrounds (split boxes lose their border at the break), white space processing, line breaking at UAX #14 opportunities, paragraph direction and line reordering by the Unicode Bidirectional Algorithm (UAX #9), alignment and justification, text-indent, tab stops, page breaks with orphans, widows and forced breaks. Tables in the separated borders model: columns in points, percent or sized by content, column spans, right-to-left column order, vertical alignment, rows that move to the next page or split between lines when taller than a page, header rows repeated on every page. Text is measured through a `Face` interface (shaped widths, cached per word). Streams one page at a time; a warm layout allocates a constant few bytes whatever the document length. |
 | `internal/bidi` | The Unicode Bidirectional Algorithm (UAX #9) for one paragraph on one line: explicit embeddings, overrides and isolates, weak and neutral types, paired brackets, line levels and visual order. Tables generated from the Unicode Character Database (`gen_tables.go`); checked against all 91,707 cases of `BidiCharacterTest.txt` (a sample is in `testdata`). |
 | `internal/imgenc` | Raster images for embedding: JPEG files kept as they are (DCTDecode; frame header, Adobe colour transform and Exif orientation read; metadata segments dropped), PNG files whose samples PDF takes directly kept compressed (FlateDecode with PNG predictors, indexed colour, colour-key transparency), others decoded to 8-bit gray or RGB with a soft mask for transparency. Bounded sizes; fuzzed. |
-| `internal/shape` | Script rules of shaping: Arabic joining types and forms, Arabic presentation forms and lam-alef ligatures for fonts without substitution rules. Tables generated from the Unicode Character Database (`gen_tables.go`). |
+| `internal/shape` | Script rules of shaping: Arabic joining types and forms, Arabic presentation forms and lam-alef ligatures for fonts without substitution rules; the Indic syllabic and positional categories and the vowel signs written in parts. Tables generated from the Unicode Character Database (`gen_tables.go`). |
 | `internal/sfnt` | TrueType font files for embedding, and OpenType Layout (GSUB, GPOS, GDEF, the `kern` table) for shaping: table directory (single fonts and `.ttc` collections), `cmap` formats 4 and 12, metrics, names, `OS/2` embedding permissions, and subsetting that keeps glyph indices (composite components followed). Bounds-checked and fuzzed. |
 | `internal/images` | Image export (JPEG pass-through, PNG), CCITT G3/G4 decoder, rasterisation of page images for OCR. |
 | `internal/textnorm` | Deterministic normalisation tables (generated from the Unicode Character Database). |
@@ -462,13 +462,50 @@ the glyph by a CIDToGIDMap), so a glyph shared by different characters, such
 as the medial forms of Arabic and Persian yeh or a mirrored bracket, still
 extracts as each of them. Ligatures map to all their characters; in
 right-to-left runs, glyph texts and marks are written so that reversing the
-line, as extraction does, gives reading order. Not yet handled: cursive
-attachment (GPOS type 3, used by Nastaliq fonts); marks attached inside a
-ligature (vowelled "الله") extract after the ligature. Scripts whose shaping
-is not implemented yet (Syriac, the Indic scripts, Thai and others) are
-refused with an error; CFF-outline fonts are reported as unsupported; fonts
-whose licence forbids embedding are refused, and those that forbid subsetting
-are embedded whole.
+line, as extraction does, gives reading order.
+
+The Indic scripts (Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil,
+Telugu, Kannada, Malayalam; `indic.go`) are shaped as the OpenType script
+development specifications describe, with the Unicode Indic categories:
+text is cut into syllables (a sign with no base goes on a dotted circle);
+vowel signs written in parts are split; in each syllable the base consonant
+is found, from the end, as the first consonant without a below-base,
+post-base or pre-base form the font makes (`sfnt.WouldSubstitute`); an
+initial Ra and virama that the font turns into a reph, or a reph encoded on
+its own (Malayalam), is set aside; consonants before the base are marked
+for half forms (not after a virama and ZWNJ), those after it for their
+forms, and pre-base vowel signs go first. The basic forms apply one feature
+at a time (nukt, akhn, rphf, rkrf, pref, blwf, abvf, half, pstf, vatu,
+cjct), each to the glyphs marked for it; then pre-base vowel signs and
+pre-base forms move after the last virama left standing before the base,
+and the reph after the base, its below-base forms or its post-base forms as
+the script places it; then the presentation forms (init, pres, abvs, blws,
+psts, haln; calt, clig) and positioning (kern, dist, abvm, blwm, mark,
+mkmk). Fonts with only the older script tags (deva, beng, ...) are shaped
+the same way. Thai and Lao (`thai.go`) need only SARA AM drawn as its ring
+and AA, the ring before the tone marks, and the font's marks.
+
+Text of reordered scripts: left-to-right runs are written in buffer order.
+A syllable (or, in other scripts, a cluster of glyphs whose characters
+overlap) whose glyphs do not spell its text in order gives all of it to its
+first glyph, and readers are given it in an ActualText span (ISO 32000-2
+§14.9.4) around its glyphs; a glyph that draws part of a character another
+carries (the dots of an Arabic letter drawn apart, SARA AM's ring) has an
+empty ToUnicode entry, which the extractor reads as no text, and the word
+runs on over it. Checked against an independent shaping engine on the Noto
+fonts of the eleven scripts: the same glyphs at the same positions for every
+word tried but two with a joiner, which is not drawn; 220,000 random strings
+read back exactly. Line breaking (`internal/typeset`) breaks Thai and Lao,
+which separate no words, before leading vowels and, when a stretch is still
+too long, between characters, never before a mark or a vowel written after
+its consonant (no dictionary is used).
+
+Not yet handled: cursive attachment (GPOS type 3, used by Nastaliq fonts);
+marks attached inside a ligature (vowelled "الله") extract after the
+ligature. Scripts whose shaping is not implemented yet (Syriac, Sinhala,
+Tibetan, Myanmar, Khmer and others) are refused with an error; CFF-outline
+fonts are reported as unsupported; fonts whose licence forbids embedding are
+refused, and those that forbid subsetting are embedded whole.
 
 Generation: a `Flow` is document content built as a tree: blocks, spans
 for styling part of a paragraph, text, and tables of rows and cells. Text

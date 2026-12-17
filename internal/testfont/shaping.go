@@ -83,3 +83,60 @@ func PresentationFont() []byte {
 	}
 	return Build(Font{Name: "Presentation Test", Glyphs: glyphs})
 }
+
+// Glyph indices of IndicFont.
+const (
+	GIKa = 1 + iota
+	GITa
+	GIRa
+	GIVirama
+	GII   // vowel sign I, drawn before its consonant
+	GIAa  // vowel sign AA
+	GIDot // dotted circle
+	GIKaHalf
+	GIReph
+	GIRakaar // Ra below a consonant
+	GIZwnj
+	GISpace
+)
+
+// IndicFont returns a Devanagari font (script dev2) with the forms
+// Indic shaping makes: the half form of Ka (half), a reph (rphf) and Ra
+// below the base (blwf). All glyphs advance 500 units but the reph and
+// rakaar, which are marks.
+func IndicFont() []byte {
+	g := func(r ...rune) Glyph { return Glyph{Runes: r, Advance: 500} }
+	glyphs := []Glyph{
+		g(0x0915), g(0x0924), g(0x0930), g(0x094D), g(0x093F), g(0x093E), g(0x25CC),
+		g(), {Box: &[4]int{300, 600, 450, 750}}, {Box: &[4]int{100, -200, 400, -50}},
+		{Runes: []rune{0x200C}}, {Runes: []rune{' '}, Advance: 250},
+	}
+	gsub := Layout([]string{"dev2"},
+		[]Feature{{"rphf", []int{0}}, {"blwf", []int{1}}, {"half", []int{2}}},
+		[]Lookup{
+			{Type: 4, Subtables: [][]byte{LigatureSubst(Ligature{GIReph, []uint16{GIRa, GIVirama}})}},
+			{Type: 4, Subtables: [][]byte{LigatureSubst(Ligature{GIRakaar, []uint16{GIVirama, GIRa}})}},
+			{Type: 4, Subtables: [][]byte{LigatureSubst(Ligature{GIKaHalf, []uint16{GIKa, GIVirama}})}},
+		})
+	gdef := GDEF(map[uint16]int{GIReph: 3, GIRakaar: 3})
+	return Build(Font{Name: "Indic Test", Glyphs: glyphs, Tables: map[string][]byte{"GSUB": gsub, "GDEF": gdef}})
+}
+
+// Glyph indices of ThaiFont.
+const (
+	GTKo   = 1 + iota
+	GTTone // mai ek
+	GTAm   // sara am, as one glyph
+	GTRing // nikhahit
+	GTAa   // sara aa
+)
+
+// ThaiFont returns a Thai font with Ko, a tone mark, SARA AM and the two
+// glyphs SARA AM is drawn with.
+func ThaiFont() []byte {
+	mark := func(r rune) Glyph { return Glyph{Runes: []rune{r}, Box: &[4]int{-300, 700, -100, 900}} }
+	return Build(Font{Name: "Thai Test", Glyphs: []Glyph{
+		{Runes: []rune{0x0E01}, Advance: 500}, mark(0x0E48), {Runes: []rune{0x0E33}, Advance: 500},
+		mark(0x0E4D), {Runes: []rune{0x0E32}, Advance: 400},
+	}})
+}

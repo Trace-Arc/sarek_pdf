@@ -532,3 +532,34 @@ func TestTrackedBoxes(t *testing.T) {
 		t.Fatalf("cell box %+v", got[2])
 	}
 }
+
+func TestThaiBreaks(t *testing.T) {
+	// Thai has no spaces between words: lines break before leading vowels,
+	// and between characters when a stretch is still too long, never
+	// before a mark or a following vowel.
+	tr := newTree(t)
+	text := "ภาษาไทยเป็นภาษาราชการของประเทศไทยขอบคุณมากครับน้ำใจดีมากที่สุดเลยนะครับผม"
+	para(tr, base(), text)
+	var got []string
+	for _, pg := range run(t, tr, page100) {
+		got = append(got, lines(pg)...)
+	}
+	if len(got) < 2 || strings.Join(got, "") != text {
+		t.Fatalf("lines %q", got)
+	}
+	for _, l := range got {
+		if w, _ := monoFace(t).Measure([]byte(l), false); w*10 > 100+epsilon {
+			t.Errorf("line %q longer than the 100pt measure", l)
+		}
+		r := []rune(l)[0]
+		if r == 0x0E33 || r == 0x0E32 || (r >= 0x0E31 && r <= 0x0E3A) || (r >= 0x0E47 && r <= 0x0E4E) {
+			t.Errorf("line %q starts with a sign that attaches to the one before", l)
+		}
+	}
+	// A leading vowel is a break opportunity: "ไทย" moves whole.
+	tr = newTree(t)
+	para(tr, base(), strings.Repeat("ก", 18)+"ไทย")
+	if got := lines(run(t, tr, page100)[0]); len(got) != 2 || got[1] != "ไทย" {
+		t.Fatalf("lines %q", got)
+	}
+}
