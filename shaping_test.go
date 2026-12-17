@@ -149,7 +149,7 @@ func TestPresentationFormFallback(t *testing.T) {
 func TestOneGlyphSeveralTexts(t *testing.T) {
 	shared := []tf.Glyph{{Runes: []rune{' '}, Advance: 250}, {Runes: []rune{'A', 'Α'}, Advance: 500}, {Runes: []rune{'B'}, Advance: 500}}
 	f := loadTestFont(t, tf.Build(tf.Font{Name: "Shared Glyph", Glyphs: shared}))
-	out := typeset(t, func(c *Canvas) {
+	out := drawDoc(t, func(c *Canvas) {
 		c.SetFont(12, f)
 		c.FillText(20, 30, "AB ΑB") // Latin A, then Greek capital alpha
 	})

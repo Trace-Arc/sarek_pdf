@@ -101,7 +101,7 @@ func TestMarksCentredOverBase(t *testing.T) {
 
 func TestRightToLeftRoundTrip(t *testing.T) {
 	he := hebrewFont(t)
-	out := typeset(t, func(c *Canvas) {
+	out := drawDoc(t, func(c *Canvas) {
 		c.SetFont(14, he)
 		c.FillText(40, 50, "שלום עולם")
 	})

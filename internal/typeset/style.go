@@ -30,16 +30,50 @@ const (
 	Inline
 	// None removes the element and its subtree from layout.
 	None
+	// Table is a block whose children are rows (CSS 2.2 §17). Its
+	// columns are given to Tree.Table.
+	Table
+	// TableRow is a row of cells; it is the child of a Table.
+	TableRow
+	// TableHeader is a row repeated at the top of every page the table
+	// continues on (a row of a table header group, CSS 2.2 §17.2).
+	TableHeader
+	// TableCell is a cell, the child of a row. Its content is laid out
+	// as in a block.
+	TableCell
 )
 
 // TextAlign is the horizontal alignment of lines (CSS Text 3 §7.1).
 type TextAlign uint8
 
 const (
-	AlignStart TextAlign = iota
+	AlignStart TextAlign = iota // left in left-to-right text, right in right-to-left
 	AlignEnd
 	AlignCenter
 	AlignJustify
+	AlignLeft
+	AlignRight
+)
+
+// Direction is the base direction of the paragraphs of a block
+// (CSS Writing Modes 3 §2.1).
+type Direction uint8
+
+const (
+	// DirAuto takes each paragraph's direction from its first letter
+	// with a strong direction (Unicode UAX #9, rules P2 and P3).
+	DirAuto Direction = iota
+	DirLTR
+	DirRTL
+)
+
+// VAlign is the vertical alignment of a cell's content within its row.
+type VAlign uint8
+
+const (
+	VAlignTop VAlign = iota
+	VAlignMiddle
+	VAlignBottom
 )
 
 // WhiteSpace controls white space collapsing and wrapping (CSS Text 3 §3).
@@ -101,6 +135,35 @@ type Style struct {
 	// one. Zero means the initial value, 2.
 	Orphans uint8
 	Widows  uint8
+
+	Direction Direction
+	// Background fills the box, border included, when HasBackground.
+	Background    uint32 // 0xRRGGBB
+	HasBackground bool
+	// Border holds the width of each side of the border; BorderColor is
+	// its colour.
+	Border      Edges
+	BorderColor uint32
+	// VAlign aligns a cell's content; ColSpan is the number of columns
+	// a cell spans (zero means one).
+	VAlign  VAlign
+	ColSpan uint16
+	// Spacing is the space between the cells of a table, and between
+	// the cells and the table's border (CSS 2.2 §17.6.1 border-spacing).
+	Spacing float32
+}
+
+func (s *Style) colSpan() int {
+	if s.ColSpan == 0 {
+		return 1
+	}
+	return int(s.ColSpan)
+}
+
+// decorated reports whether the box paints anything itself.
+func (s *Style) decorated() bool {
+	b := s.Border
+	return s.HasBackground || b.Top > 0 || b.Right > 0 || b.Bottom > 0 || b.Left > 0
 }
 
 // StyleID identifies a Style stored in a Tree.
@@ -130,10 +193,12 @@ func (s *Style) validate(faces int) error {
 		return fmt.Errorf("typeset: invalid font size %v", s.Size)
 	case !finite(s.LineHeight) || s.LineHeight < 0 || s.LineHeight > 100:
 		return fmt.Errorf("typeset: invalid line height %v", s.LineHeight)
-	case !s.Margin.valid(true) || !s.Padding.valid(false) || !finite(s.Indent):
+	case !s.Margin.valid(true) || !s.Padding.valid(false) || !s.Border.valid(false) || !finite(s.Indent) ||
+		!finite(s.Spacing) || s.Spacing < 0:
 		return fmt.Errorf("typeset: invalid box lengths")
-	case s.Display > None || s.Align > AlignJustify || s.WhiteSpace > WSPreWrap ||
-		s.BreakBefore > BreakPage || s.BreakAfter > BreakPage || s.BreakInside > BreakAvoid:
+	case s.Display > TableCell || s.Align > AlignRight || s.WhiteSpace > WSPreWrap ||
+		s.BreakBefore > BreakPage || s.BreakAfter > BreakPage || s.BreakInside > BreakAvoid ||
+		s.Direction > DirRTL || s.VAlign > VAlignBottom:
 		return fmt.Errorf("typeset: invalid enumerated style value")
 	}
 	return nil

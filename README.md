@@ -15,6 +15,10 @@ High-performance, dependency-free PDF extraction for Go, Python and .NET.
 * **Export** to **DOCX**, **Markdown** and **XML**
 * PDF 1.0–2.0 structures: xref streams, object streams, hybrid files, broken-xref repair,
   encryption (RC4 40/128, AES-128, AES-256 R5/R6)
+* **Generation**: lay out paragraphs, styled text and tables into new PDF pages, or append
+  them to an existing PDF: line breaking, justification, orphans and widows, tables whose rows
+  move or split across pages with repeated header rows; right-to-left and mixed text, shaped
+  with embedded TrueType fonts; streamed page by page
 * Optional, **constrained** language-model correction — off by default, with a guard that
   rejects any change that is not a local extraction repair (zero hallucination)
 
@@ -98,6 +102,37 @@ func main() {
 
 A `*Document` is safe for concurrent use. Pages are extracted by a bounded worker pool
 (`WithWorkers`) and cached (`WithPageCache(false)` for one-pass streaming).
+
+#### Generating documents
+
+```go
+regular, _ := os.ReadFile("NotoSans-Regular.ttf")
+font, _ := sarekpdf.LoadFont(regular)
+
+f := sarekpdf.NewFlow(sarekpdf.Style{Fonts: []*sarekpdf.Font{font}, Size: 10})
+f.Text(f.Block(f.Root(), sarekpdf.Style{Size: 16, Margin: sarekpdf.Edges{Bottom: 8}}), "Inspection report")
+f.Text(f.Block(f.Root(), sarekpdf.Style{Align: sarekpdf.AlignJustify}), "Paragraphs wrap and paginate…")
+
+cell := sarekpdf.Style{Padding: sarekpdf.Edges{Top: 3, Right: 4, Bottom: 3, Left: 4},
+	Border: sarekpdf.Border{Width: sarekpdf.Edges{Bottom: 0.5}}}
+tb := f.Table(f.Root(), sarekpdf.Style{}, sarekpdf.Points(40), sarekpdf.AutoWidth)
+head := f.HeaderRow(tb, sarekpdf.Style{}) // repeated on every page the table continues on
+f.Text(f.Cell(head, cell), "No")
+f.Text(f.Cell(head, cell), "Finding")
+row := f.Row(tb, sarekpdf.Style{})
+f.Text(f.Cell(row, cell), "1")
+f.Text(f.Cell(row, cell), "Surface finish within tolerance.")
+
+out, _ := os.Create("report.pdf")
+defer out.Close()
+pages, err := sarekpdf.WriteFlow(ctx, out, f, sarekpdf.PageLayout{
+	Width: sarekpdf.A4Width, Height: sarekpdf.A4Height,
+	Margin: sarekpdf.Edges{Top: 56, Right: 50, Bottom: 56, Left: 50},
+})
+```
+
+`Editor.AddFlow` appends the same content to an existing PDF being edited. A complete
+example, with page numbers and an Arabic paragraph, is in `examples/flow`.
 
 ### Python
 

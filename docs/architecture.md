@@ -56,7 +56,7 @@ flowchart TB
         TEXTNORM["textnorm<br/>ligatures · CJK/Arabic<br/>compatibility forms"]
         PDF["pdf<br/>lexer · parser · xref/objstm · repair<br/>filters · RC4/AES · writer"]
         ORT["ort<br/>ONNX Runtime binding<br/>(build tag onnx)"]
-        TYPESET["typeset (generation)<br/>styled tree · line breaking<br/>streaming pagination"]
+        TYPESET["typeset (generation)<br/>styled tree · line breaking · bidi<br/>tables · streaming pagination"]
     end
 
     GOAPP --> ROOT
@@ -98,7 +98,7 @@ flowchart TB
 | `internal/font` | Simple and composite fonts: standard encodings, `Differences`, ToUnicode and CID CMaps, Unicode recovery from embedded TrueType/OpenType `cmap` tables, glyph widths. |
 | `internal/content` | Executes content streams (text, paths, images, form XObjects, inline images) into positioned glyphs, vector paths and image placements in display coordinates. |
 | `internal/layout` | Turns glyphs into words, lines and paragraphs; recursive XY-cut reading order (any number of columns); headings, lists, alignment; ruled, rule-delimited and borderless tables; formula recognition from glyph geometry (display and inline); super/subscripts; vector drawings; right-to-left reordering; layout of OCR lines. |
-| `internal/typeset` | PDF generation, layout core: a flat tree of styled elements and text is laid out into pages of positioned text runs. Block flow with collapsing margins and padding, white space processing, line breaking at UAX #14 opportunities, alignment and justification, text-indent, tab stops, page breaks with orphans, widows and forced breaks. Streams one page at a time; a warm layout allocates a constant few bytes whatever the document length. Not yet connected to the public API; the HTML/CSS front end and PDF painter come next. |
+| `internal/typeset` | PDF generation, layout core: a flat tree of styled elements, text and tables is laid out into pages of positioned text runs and boxes. Block flow with collapsing margins, padding, borders and backgrounds (split boxes lose their border at the break), white space processing, line breaking at UAX #14 opportunities, paragraph direction and line reordering by the Unicode Bidirectional Algorithm (UAX #9), alignment and justification, text-indent, tab stops, page breaks with orphans, widows and forced breaks. Tables in the separated borders model: columns in points, percent or sized by content, column spans, right-to-left column order, vertical alignment, rows that move to the next page or split between lines when taller than a page, header rows repeated on every page. Text is measured through a `Face` interface (shaped widths, cached per word). Streams one page at a time; a warm layout allocates a constant few bytes whatever the document length. |
 | `internal/bidi` | The Unicode Bidirectional Algorithm (UAX #9) for one paragraph on one line: explicit embeddings, overrides and isolates, weak and neutral types, paired brackets, line levels and visual order. Tables generated from the Unicode Character Database (`gen_tables.go`); checked against all 91,707 cases of `BidiCharacterTest.txt` (a sample is in `testdata`). |
 | `internal/shape` | Script rules of shaping: Arabic joining types and forms, Arabic presentation forms and lam-alef ligatures for fonts without substitution rules. Tables generated from the Unicode Character Database (`gen_tables.go`). |
 | `internal/sfnt` | TrueType font files for embedding, and OpenType Layout (GSUB, GPOS, GDEF, the `kern` table) for shaping: table directory (single fonts and `.ttc` collections), `cmap` formats 4 and 12, metrics, names, `OS/2` embedding permissions, and subsetting that keeps glyph indices (composite components followed). Bounds-checked and fuzzed. |
@@ -207,6 +207,7 @@ classDiagram
         +PageCount() int
         +Page(n int) (*EditPage, error)
         +AddPage(width, height float64) (*EditPage, error)
+        +AddFlow(ctx, *Flow, PageLayout) (int, error)
         +RemoveAnnotations(match func(Annotation) bool)
         +Save(ctx, w io.Writer, ...SaveOption) error
     }
@@ -255,6 +256,42 @@ classDiagram
         +MeasureText(s string) float64
         +Overlay() (Overlay, error)
         +Err() error
+    }
+    class Flow {
+        +NewFlow(Style) *Flow
+        +Root() Node
+        +Block(parent Node, Style) Node
+        +Span(parent Node, Style) Node
+        +Text(parent Node, s string)
+        +Table(parent Node, Style, ...ColumnWidth) Node
+        +Row / HeaderRow(table Node, Style) Node
+        +Cell(row Node, Style) Node
+        +Err() error
+    }
+    class Style {
+        +Fonts []*Font
+        +Size, LineHeight float64
+        +Color, Background *model.Color
+        +Align TextAlign
+        +Direction TextDirection
+        +WhiteSpace WhiteSpace
+        +Margin, Padding Edges
+        +Border Border
+        +Indent float64
+        +PageBreakBefore, PageBreakAfter, KeepTogether bool
+        +Orphans, Widows int
+        +ColSpan int
+        +VerticalAlign VerticalAlign
+        +CellSpacing float64
+    }
+    class PageLayout {
+        +Width, Height float64
+        +Margin Edges
+        +Decorate func(page int, c *Canvas)
+    }
+    class Generation {
+        <<functions>>
+        +WriteFlow(ctx, w io.Writer, *Flow, PageLayout, ...SaveOption) (int, error)
     }
     class Font {
         <<immutable>>
@@ -346,6 +383,12 @@ classDiagram
     EditPage ..> Note : accepts
     EditPage ..> Link : accepts
     Editor ..> Encryption : WithEncryption
+    Editor ..> Flow : AddFlow
+    Generation ..> Flow : writes
+    Generation ..> PageLayout
+    Flow ..> Style
+    Flow ..> Font : uses
+    PageLayout ..> Canvas : Decorate
 ```
 
 `Editor` writes a complete new file and never changes the `Document` or its
@@ -405,6 +448,27 @@ is not implemented yet (Syriac, the Indic scripts, Thai and others) are
 refused with an error; CFF-outline fonts are reported as unsupported; fonts
 whose licence forbids embedding are refused, and those that forbid subsetting
 are embedded whole.
+
+Generation: a `Flow` is document content built as a tree: blocks, spans
+for styling part of a paragraph, text, and tables of rows and cells. Text
+properties (fonts with fallbacks, size, line height, colour, alignment,
+direction, white space) are inherited when left unset; box properties
+(margins, padding, borders, background, indent, page breaks, orphans and
+widows) apply to their element. The flow becomes a `typeset.Tree` as it is
+built, each list of fonts a `Face` that measures words by shaping them as
+`FillText` does. `WriteFlow` lays the tree out with `internal/typeset` and
+writes each page as soon as it is laid out: boxes are painted, then each
+text run is drawn by the canvas text path in its direction (justification
+widens the spaces through `TJ` adjustments), then `PageLayout.Decorate`
+draws headers, footers or page numbers. Character IDs are given as glyphs
+first appear, so a page's content stream is final when written; the fonts
+follow the last page. Memory is bounded by one page plus the fonts' glyph
+sets. `Editor.AddFlow` lays out the same way onto pages appended to an
+edited document. Every word given to a flow extracts back from the output
+(tested), and output is deterministic. Generating dense A4 pages of
+justified text takes about 0.6 ms and 115 allocations a page; a test
+enforces the allocation budget. Not yet supported: images, links and
+underlines in flows, hyphenation, and rows spanning rows.
 
 `WithEncryption` saves with AES-256 (standard security handler, revision 6):
 a random file key, unlocked by the user and the owner password (a random owner

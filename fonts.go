@@ -202,6 +202,34 @@ func scriptOf(r rune) sfnt.Tag {
 // font does not position are centred over their base. Formatting
 // characters, which have no appearance, are not drawn.
 func layoutText(s string, fonts []*Font, dir TextDirection) ([]glyphRun, error) {
+	return layoutTextIn(nil, s, fonts, dir)
+}
+
+// textItem is a run of text in one font, level and script, in logical
+// order: it spans text[start:end].
+type textItem struct {
+	start, end int
+	font       int
+	level      uint8
+	script     sfnt.Tag
+}
+
+// runArena holds the storage of glyph runs for reuse: runs laid out in
+// an arena are valid until it is reset.
+type runArena struct {
+	runs   []glyphRun
+	glyphs []uint16
+	texts  []string
+	xs, ys []float64
+}
+
+func (a *runArena) reset() {
+	clear(a.texts) // drop references to the text
+	a.runs, a.glyphs, a.texts, a.xs, a.ys = a.runs[:0], a.glyphs[:0], a.texts[:0], a.xs[:0], a.ys[:0]
+}
+
+// layoutTextIn is layoutText storing the runs in a, if a is not nil.
+func layoutTextIn(a *runArena, s string, fonts []*Font, dir TextDirection) ([]glyphRun, error) {
 	if len(fonts) == 0 {
 		return nil, errors.New("no font set")
 	}
@@ -234,7 +262,8 @@ func layoutText(s string, fonts []*Font, dir TextDirection) ([]glyphRun, error) 
 			visual[i] = k
 		}
 	}
-	forms := shape.Forms(text)
+	forms := shape.AppendForms(sc.forms[:0], text)
+	defer func() { sc.forms = forms[:0] }()
 
 	// Choose a font for every drawn character.
 	font := grow(sc.font, len(text))
@@ -264,13 +293,8 @@ func layoutText(s string, fonts []*Font, dir TextDirection) ([]glyphRun, error) 
 	// Items: runs of one font, level and script, in logical order. An
 	// item spans text[start:end]; characters without a font inside it
 	// (formatting characters) are left out when it is shaped.
-	type item struct {
-		start, end int
-		font       int
-		level      uint8
-		script     sfnt.Tag
-	}
-	var items []item
+	items := sc.items[:0]
+	defer func() { sc.items = items[:0] }()
 	for i, r := range text {
 		if font[i] < 0 {
 			if n := len(items); n > 0 {
@@ -293,11 +317,12 @@ func layoutText(s string, fonts []*Font, dir TextDirection) ([]glyphRun, error) 
 				continue
 			}
 		}
-		items = append(items, item{start: i, end: i + 1, font: font[i], level: lv, script: scr})
+		items = append(items, textItem{start: i, end: i + 1, font: font[i], level: lv, script: scr})
 	}
 
 	// Items are contiguous in visual order too; put them in that order.
-	idx := make([]int, len(items))
+	idx := grow(sc.idx, len(items))
+	defer func() { sc.idx = idx[:0] }()
 	for k := range idx {
 		idx[k] = k
 	}
@@ -306,22 +331,26 @@ func layoutText(s string, fonts []*Font, dir TextDirection) ([]glyphRun, error) 
 			return visual[items[idx[a]].start] < visual[items[idx[b]].start]
 		})
 	}
-	runs := make([]glyphRun, 0, len(items))
+	if a == nil {
+		a = &runArena{}
+	}
+	runs := a.runs[:0]
 	for _, k := range idx {
 		it := items[k]
 		scr := it.script
 		if scr == 0 {
 			scr = tagDflt
 		}
-		runs = append(runs, shapeRun(sc, s, offs, text, forms, font, it.start, it.end, fonts[it.font], it.level%2 == 1, scr))
+		runs = append(runs, shapeRun(sc, a, s, offs, text, forms, font, it.start, it.end, fonts[it.font], it.level%2 == 1, scr))
 	}
+	a.runs = runs
 	return runs, nil
 }
 
 // shapeRun shapes text[start:end] (one font, direction and script;
 // characters whose font index is -1 are not drawn) and lays the glyphs
 // out in drawing order.
-func shapeRun(sc *scratch, s string, offs []int, text []rune, forms []shape.Form, fontOf []int, start, end int, font *Font,
+func shapeRun(sc *scratch, a *runArena, s string, offs []int, text []rune, forms []shape.Form, fontOf []int, start, end int, font *Font,
 	rtl bool, script sfnt.Tag) glyphRun {
 	f := font.f
 	buf := sc.buf[:0]
@@ -410,10 +439,10 @@ func shapeRun(sc *scratch, s string, offs []int, text []rune, forms []shape.Form
 		}
 	}
 
-	run := glyphRun{font: font, width: float64(pen) * font.scale, glyphs: make([]uint16, 0, n),
-		texts: make([]string, 0, n), xs: make([]float64, 0, n), ys: make([]float64, 0, n)}
+	run := glyphRun{font: font, width: float64(pen) * font.scale}
+	g0 := len(a.glyphs)
 	emit := func(i int) {
-		run.glyphs = append(run.glyphs, buf[i].ID)
+		a.glyphs = append(a.glyphs, buf[i].ID)
 		t := s[offs[buf[i].Char]:offs[buf[i].Char+1]] // a substring: no copy
 		if m, ok := mirrored[buf[i].Char]; ok && len(buf[i].More) == 0 {
 			t = m // the glyph shows the mirrored character
@@ -428,12 +457,22 @@ func shapeRun(sc *scratch, s string, offs []int, text []rune, forms []shape.Form
 			// reversal restores them.
 			t = reverseRunes(t)
 		}
-		run.texts = append(run.texts, t)
-		run.xs = append(run.xs, x[i]*font.scale)
-		run.ys = append(run.ys, y[i]*font.scale)
+		a.texts = append(a.texts, t)
+		a.xs = append(a.xs, x[i]*font.scale)
+		a.ys = append(a.ys, y[i]*font.scale)
+	}
+	attached := 0
+	for i := 0; i < n; i++ {
+		if pos[i].Attach >= 0 {
+			attached++
+		}
 	}
 	for k := 0; k < n; k++ {
 		i := at(k)
+		if attached == 0 { // no marks: drawing order is all there is
+			emit(i)
+			continue
+		}
 		if pos[i].Attach >= 0 {
 			continue
 		}
@@ -458,6 +497,11 @@ func shapeRun(sc *scratch, s string, offs []int, text []rune, forms []shape.Form
 		}
 		emit(i)
 	}
+	// Full slice expressions: a later run appending to the arena must not
+	// write into this run's glyphs.
+	g1 := len(a.glyphs)
+	run.glyphs, run.texts = a.glyphs[g0:g1:g1], a.texts[g0:g1:g1]
+	run.xs, run.ys = a.xs[g0:g1:g1], a.ys[g0:g1:g1]
 	return run
 }
 
@@ -477,6 +521,9 @@ type scratch struct {
 	pos        []sfnt.Position
 	x, y       []float64
 	root       []int
+	forms      []shape.Form
+	items      []textItem
+	idx        []int
 }
 
 var scratchPool = sync.Pool{New: func() any { return new(scratch) }}
@@ -527,6 +574,10 @@ type fontUse struct {
 	order []*Font // in order of first use, for reproducible output
 	refs  map[*Font]pdf.Ref
 	pairs map[*Font]map[glyphText]uint16 // character ID of each glyph and text
+	// For online: the glyphs given a character ID, and the next ID
+	// past the font's glyphs.
+	seen map[*Font]map[uint16]bool
+	next map[*Font]int
 }
 
 // glyphText is a glyph shown as a given text. The same glyph can stand
@@ -580,6 +631,36 @@ func (u *fontUse) assign() {
 			u.pairs[f][p] = uint16(cid)
 		}
 	}
+}
+
+// online gives a glyph-and-text pair its character ID as soon as it is
+// first used, for documents written page by page: the glyph index for a
+// glyph's first text, numbers past the last glyph for its further texts.
+func (u *fontUse) online(f *Font, gid uint16, text string, alloc func() pdf.Ref) uint16 {
+	p := glyphText{gid, text}
+	if cid, ok := u.pairs[f][p]; ok {
+		return cid
+	}
+	u.add(f, gid, text, alloc)
+	if u.seen == nil {
+		u.seen, u.next = map[*Font]map[uint16]bool{}, map[*Font]int{}
+	}
+	seen := u.seen[f]
+	if seen == nil {
+		seen = map[uint16]bool{}
+		u.seen[f] = seen
+		u.next[f] = f.f.NumGlyphs()
+	}
+	cid := int(gid)
+	if seen[gid] {
+		if n := u.next[f]; n <= 0xFFFF {
+			cid = n
+			u.next[f]++
+		} // else: out of codes; share the glyph's first mapping
+	}
+	seen[gid] = true
+	u.pairs[f][p] = uint16(cid)
+	return uint16(cid)
 }
 
 func (u *fontUse) cid(f *Font, gid uint16, text string) uint16 {
