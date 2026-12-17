@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"math"
@@ -317,5 +318,43 @@ func TestImageErrors(t *testing.T) {
 	f.Image(f.Span(f.Root(), Style{}), img, Style{}, 0, 0)
 	if f.Err() == nil {
 		t.Error("image in a span accepted")
+	}
+}
+
+func TestLoadImageScaled(t *testing.T) {
+	// A sideways photo larger than the limit: reduced, still a JPEG, still
+	// turned upright.
+	big := exifJPEG(t, pattern(400, 200), 6)
+	img, err := LoadImageScaled(big, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, h := img.Size(); w != 50 || h != 100 || img.im.Format() != "jpeg" {
+		t.Fatalf("scaled photo %dx%d, %s", w, h, img.im.Format())
+	}
+	// Small enough: embedded as it is.
+	small, err := LoadImageScaled(big, 1000)
+	if err != nil || small.im.Width != 400 {
+		t.Fatalf("unscaled %v %v", small, err)
+	}
+	// Transparency survives the reduction, and gives no colour.
+	alpha := image.NewNRGBA(image.Rect(0, 0, 4, 2))
+	copy(alpha.Pix, []byte{255, 0, 0, 255, 0, 0, 255, 0, 255, 0, 0, 255, 0, 0, 255, 0,
+		255, 0, 0, 255, 0, 0, 255, 0, 255, 0, 0, 255, 0, 0, 255, 0})
+	img, err = LoadImageScaled(pngBytes(t, alpha), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img.im.Mask() == nil || img.im.Width != 2 || img.im.Height != 1 {
+		t.Fatalf("scaled PNG %+v", img.im)
+	}
+	// GIF: its first frame.
+	var g bytes.Buffer
+	pal := image.NewPaletted(image.Rect(0, 0, 3, 3), color.Palette{color.Black, color.White})
+	if err := gif.Encode(&g, pal, nil); err != nil {
+		t.Fatal(err)
+	}
+	if img, err := LoadImageScaled(g.Bytes(), 0); err != nil || img.im.Width != 3 {
+		t.Fatalf("GIF: %v", err)
 	}
 }

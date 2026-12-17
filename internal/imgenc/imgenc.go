@@ -19,6 +19,9 @@ import (
 	"hash/crc32"
 	"image"
 	"image/color"
+	"image/draw"
+	_ "image/gif" // for DecodeScaled
+	"image/jpeg"
 	"image/png"
 
 	"github.com/Trace-Arc/sarek_pdf/internal/pdf"
@@ -388,4 +391,87 @@ func generic(img image.Image, gray bool, samples, alpha []byte) ([]byte, []byte,
 		}
 	}
 	return samples, alpha, opaque
+}
+
+// DecodeScaled is Decode for an image shown at most maxSide pixels on its
+// longer side: a larger one is decoded, reduced by averaging, and stored
+// again (JPEG as JPEG, keeping its orientation; others as samples with
+// any transparency). GIF files are read too (their first frame).
+func DecodeScaled(data []byte, maxSide int) (*Image, error) {
+	isGIF := len(data) > 6 && (string(data[:6]) == "GIF87a" || string(data[:6]) == "GIF89a")
+	var im *Image
+	if !isGIF {
+		var err error
+		if im, err = Decode(data); err != nil {
+			return nil, err
+		}
+		if maxSide <= 0 || max(im.Width, im.Height) <= maxSide {
+			return im, nil
+		}
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("imgenc: %w", err)
+	}
+	if err := checkSize(cfg.Width, cfg.Height); err != nil {
+		return nil, err
+	}
+	if cfg.Width*cfg.Height > MaxDecoded {
+		return nil, fmt.Errorf("imgenc: %dx%d is too large to decode", cfg.Width, cfg.Height)
+	}
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("imgenc: %s: %w", format, err)
+	}
+	if maxSide > 0 && max(cfg.Width, cfg.Height) > maxSide {
+		src = shrink(src, maxSide)
+	}
+	if format != "jpeg" {
+		return FromImage(src)
+	}
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, src, &jpeg.Options{Quality: 90}); err != nil {
+		return nil, fmt.Errorf("imgenc: %w", err)
+	}
+	out, err := Decode(b.Bytes())
+	if err != nil {
+		return nil, err
+	}
+	out.Orientation = im.Orientation
+	return out, nil
+}
+
+// shrink reduces img so its longer side is maxSide pixels, each new pixel
+// the average of the source pixels it covers (alpha-weighted, so
+// transparent pixels lend no colour).
+func shrink(img image.Image, maxSide int) *image.NRGBA {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	scale := float64(maxSide) / float64(max(w, h))
+	nw, nh := max(1, int(float64(w)*scale+0.5)), max(1, int(float64(h)*scale+0.5))
+	src := image.NewNRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(src, src.Bounds(), img, b.Min, draw.Src)
+	out := image.NewNRGBA(image.Rect(0, 0, nw, nh))
+	for y := 0; y < nh; y++ {
+		y0, y1 := y*h/nh, max((y+1)*h/nh, y*h/nh+1)
+		for x := 0; x < nw; x++ {
+			x0, x1 := x*w/nw, max((x+1)*w/nw, x*w/nw+1)
+			var r, g, bl, a, n uint64
+			for sy := y0; sy < y1; sy++ {
+				row := src.Pix[sy*src.Stride:]
+				for sx := x0; sx < x1; sx++ {
+					p := row[4*sx:]
+					pa := uint64(p[3])
+					r, g, bl, a = r+uint64(p[0])*pa, g+uint64(p[1])*pa, bl+uint64(p[2])*pa, a+pa
+					n++
+				}
+			}
+			o := out.Pix[y*out.Stride+4*x:]
+			if a > 0 {
+				o[0], o[1], o[2] = uint8(r/a), uint8(g/a), uint8(bl/a)
+			}
+			o[3] = uint8(a / n)
+		}
+	}
+	return out
 }

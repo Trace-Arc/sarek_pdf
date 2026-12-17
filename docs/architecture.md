@@ -309,6 +309,7 @@ classDiagram
         <<immutable>>
         +LoadImage(data) (*Image, error)
         +NewImage(image.Image) (*Image, error)
+        +LoadImageScaled(data, maxSide) (*Image, error)
         +Size() (width, height int)
     }
     class Font {
@@ -507,6 +508,9 @@ display space through a matrix that also applies the Exif orientation, so
 photographs stored sideways appear upright. JPEG data is embedded without
 recompression and without its metadata (Exif, which may hold a location,
 comments, colour profiles); `Size` reports the displayed size.
+`LoadImageScaled` reduces an image larger than a given size before it is
+embedded (averaging the pixels it covers; JPEG stays JPEG and keeps its
+orientation), for thumbnails, and reads GIF files.
 
 `WithEncryption` saves with AES-256 (standard security handler, revision 6):
 a random file key, unlocked by the user and the owner password (a random owner
