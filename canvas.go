@@ -37,6 +37,16 @@ type Canvas struct {
 	start   model.Point // start of the current subpath, for ClosePath
 	hasCur  bool
 	err     error
+
+	font      fontState
+	fontStack []fontState                 // pushed by Save
+	fontNames map[*Font]string            // resource name of each font used
+	glyphs    map[*Font]map[uint16]string // glyphs used, with their text
+}
+
+type fontState struct {
+	fonts []*Font
+	size  float64
 }
 
 // LineCap is the shape of the ends of open stroked lines
@@ -103,6 +113,7 @@ func (c *Canvas) Save() {
 		return
 	}
 	c.depth++
+	c.fontStack = append(c.fontStack, c.font)
 	c.ops = append(c.ops, "q\n"...)
 }
 
@@ -116,6 +127,8 @@ func (c *Canvas) Restore() {
 		return
 	}
 	c.depth--
+	c.font = c.fontStack[len(c.fontStack)-1]
+	c.fontStack = c.fontStack[:len(c.fontStack)-1]
 	c.ops = append(c.ops, "Q\n"...)
 }
 
@@ -495,6 +508,106 @@ func (c *Canvas) Clip(rule FillRule) {
 	}
 }
 
+// ---- text ----
+
+// SetFont sets the size, in points, and the fonts for text. Each
+// character is drawn with the first font that has a glyph for it, so
+// later fonts are fallbacks, typically for scripts the first one lacks.
+// The font is part of the state Save and Restore keep.
+func (c *Canvas) SetFont(size float64, fonts ...*Font) {
+	if !c.ok(size) {
+		return
+	}
+	if size <= 0 || size > 10000 {
+		c.fail("invalid font size %v", size)
+		return
+	}
+	if len(fonts) == 0 {
+		c.fail("SetFont without a font")
+		return
+	}
+	for _, f := range fonts {
+		if f == nil {
+			c.fail("SetFont with a nil font")
+			return
+		}
+	}
+	c.font = fontState{fonts: append([]*Font(nil), fonts...), size: size}
+}
+
+// MeasureText returns the width of s in points, set in the current fonts.
+func (c *Canvas) MeasureText(s string) float64 {
+	if !c.ok() {
+		return 0
+	}
+	runs, err := layoutText(s, c.font.fonts)
+	if err != nil {
+		c.fail("%v", err)
+		return 0
+	}
+	w := 0.0
+	for _, r := range runs {
+		w += r.width
+	}
+	return w * c.font.size / 1000
+}
+
+// FillText draws s on one line, in the fill colour, with the start of its
+// baseline at (x, y).
+//
+// Text is set glyph by glyph with each font's own advance widths: no
+// kerning or ligatures yet. Scripts that need right-to-left ordering or
+// contextual shaping (Arabic, Hebrew, the Indic scripts, Thai and others)
+// are refused with an error rather than drawn wrongly; so are characters
+// no font has, and control characters.
+func (c *Canvas) FillText(x, y float64, s string) {
+	if !c.ok(x, y) || s == "" {
+		return
+	}
+	runs, err := layoutText(s, c.font.fonts)
+	if err != nil {
+		c.fail("%v", err)
+		return
+	}
+	// The text matrix flips y back up, so glyphs stand upright in display
+	// space.
+	c.ops = append(c.ops, "BT\n1 0 0 -1 "...)
+	c.ops = appendNums(c.ops, x, y)
+	c.ops = append(c.ops, " Tm\n"...)
+	const hex = "0123456789ABCDEF"
+	for _, r := range runs {
+		c.ops = append(c.ops, '/')
+		c.ops = append(c.ops, c.fontName(r.font)...)
+		c.ops = append(c.ops, ' ')
+		c.ops = appendNums(c.ops, c.font.size)
+		c.ops = append(c.ops, " Tf\n<"...)
+		used := c.glyphs[r.font]
+		for i, g := range r.glyphs {
+			c.ops = append(c.ops, hex[g>>12], hex[g>>8&15], hex[g>>4&15], hex[g&15])
+			if _, ok := used[g]; !ok {
+				used[g] = r.texts[i]
+			}
+		}
+		c.ops = append(c.ops, "> Tj\n"...)
+	}
+	c.ops = append(c.ops, "ET\n"...)
+}
+
+// fontName returns the resource name of f, naming fonts in order of
+// first use.
+func (c *Canvas) fontName(f *Font) string {
+	if name, ok := c.fontNames[f]; ok {
+		return name
+	}
+	if c.fontNames == nil {
+		c.fontNames, c.glyphs = map[*Font]string{}, map[*Font]map[uint16]string{}
+	}
+	name := "TF" + strconv.Itoa(len(c.fontNames)+1)
+	c.fontNames[f] = name
+	c.glyphs[f] = map[uint16]string{}
+	return name
+}
+
 // Overlay returns the drawing for EditPage.Draw. A path that was built
 // but never painted is left out; states still saved are restored.
 func (c *Canvas) Overlay() (Overlay, error) {
@@ -509,6 +622,18 @@ func (c *Canvas) Overlay() (Overlay, error) {
 		return Overlay{}, errors.New("sarekpdf: canvas: nothing drawn")
 	}
 	o := Overlay{Ops: ops}
+	if len(c.fontNames) > 0 {
+		o.textFonts = make(map[string]*Font, len(c.fontNames))
+		o.glyphs = make(map[*Font]map[uint16]string, len(c.glyphs))
+		for f, name := range c.fontNames {
+			o.textFonts[name] = f
+			used := make(map[uint16]string, len(c.glyphs[f]))
+			for g, s := range c.glyphs[f] {
+				used[g] = s
+			}
+			o.glyphs[f] = used
+		}
+	}
 	if len(c.opacity) > 0 {
 		o.Opacity = make(map[string]Opacity, len(c.opacity))
 		for op, name := range c.opacity {

@@ -2,9 +2,11 @@
 // shapes on top of a page of an existing PDF, adds a sticky note with a
 // reply and two links, and writes the result to a new file. With
 // -readonly the file is encrypted so that it opens without a password but
-// readers allow only printing and copying.
+// readers allow only printing and copying. With -font, a TrueType font
+// (.ttf or .ttc) is embedded and used to write a caption; further fonts,
+// separated by commas, are fallbacks for characters the first one lacks.
 //
-//	go run ./examples/draw -in input.pdf -out drawn.pdf [-page 1] [-readonly]
+//	go run ./examples/draw -in input.pdf -out drawn.pdf [-page 1] [-readonly] [-font a.ttf,b.ttf]
 package main
 
 import (
@@ -13,6 +15,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strings"
 
 	sarekpdf "github.com/Trace-Arc/sarek_pdf"
 	"github.com/Trace-Arc/sarek_pdf/model"
@@ -23,18 +26,36 @@ func main() {
 	out := flag.String("out", "drawn.pdf", "output PDF")
 	page := flag.Int("page", 1, "page to draw on")
 	readonly := flag.Bool("readonly", false, "encrypt: allow printing and copying only")
+	fontList := flag.String("font", "", "TrueType fonts for a caption, comma-separated (first preferred)")
 	flag.Parse()
 	if *in == "" {
 		fmt.Fprintln(os.Stderr, "usage: draw -in input.pdf [-out drawn.pdf] [-page 1]")
 		os.Exit(2)
 	}
-	if err := run(*in, *out, *page, *readonly); err != nil {
+	var fonts []*sarekpdf.Font
+	for _, path := range strings.Split(*fontList, ",") {
+		if path == "" {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err == nil {
+			var f *sarekpdf.Font
+			if f, err = sarekpdf.LoadFont(data); err == nil {
+				fonts = append(fonts, f)
+			}
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "draw:", path+":", err)
+			os.Exit(1)
+		}
+	}
+	if err := run(*in, *out, *page, *readonly, fonts); err != nil {
 		fmt.Fprintln(os.Stderr, "draw:", err)
 		os.Exit(1)
 	}
 }
 
-func run(in, out string, n int, readonly bool) error {
+func run(in, out string, n int, readonly bool, fonts []*sarekpdf.Font) error {
 	doc, err := sarekpdf.Open(in)
 	if err != nil {
 		return err
@@ -48,6 +69,11 @@ func run(in, out string, n int, readonly bool) error {
 	}
 	if err := p.DrawCanvas(showcase()); err != nil {
 		return err
+	}
+	if len(fonts) > 0 {
+		if err := p.DrawCanvas(caption(fonts)); err != nil {
+			return err
+		}
 	}
 	if err := annotate(p, ed.PageCount(), readonly); err != nil {
 		return err
@@ -73,6 +99,36 @@ func run(in, out string, n int, readonly bool) error {
 	w, h := p.Size()
 	fmt.Printf("drew on page %d (%.0f x %.0f pt) of %s, wrote %s\n", n, w, h, in, out)
 	return nil
+}
+
+// caption writes a few lines of text in several scripts with the given
+// fonts, below the shapes. Characters none of the fonts has make the
+// canvas report an error naming them.
+func caption(fonts []*sarekpdf.Font) *sarekpdf.Canvas {
+	c := sarekpdf.NewCanvas()
+	c.SetFillColor(model.Color{R: 30, G: 40, B: 90})
+	c.SetFont(18, fonts...)
+	c.FillText(40, 345, "Text with embedded fonts — "+fonts[0].Name())
+	c.SetFont(12, fonts...)
+	line := "Latin: Zoë Müller · Ελληνικά · Русский"
+	if hasAll(fonts, "中文日本語한국어") {
+		line += " · 中文 · 日本語 · 한국어"
+	}
+	c.FillText(40, 368, line)
+	return c
+}
+
+func hasAll(fonts []*sarekpdf.Font, s string) bool {
+	for _, r := range s {
+		found := false
+		for _, f := range fonts {
+			found = found || f.Has(r)
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // annotate adds a sticky note with a reply, a link to the last page and a

@@ -30,6 +30,7 @@ type Editor struct {
 	d      *Document
 	pages  []*EditPage
 	remove func(Annotation) bool
+	fonts  *fontUse // during Save: the embedded fonts and their glyphs
 }
 
 // EditPage is one page of the edited document.
@@ -107,6 +108,11 @@ type Overlay struct {
 	Fonts map[string]StandardFont
 	// Opacity maps resource names used with gs to opacities.
 	Opacity map[string]Opacity
+
+	// Embedded fonts used by text a Canvas drew, by resource name, and
+	// the glyphs each needs.
+	textFonts map[string]*Font
+	glyphs    map[*Font]map[uint16]string
 }
 
 // maxOverlayNesting caps the q operators added to rebalance a page whose
@@ -165,7 +171,14 @@ func (p *EditPage) Draw(o Overlay) error {
 	if len(o.Ops) == 0 {
 		return errors.New("sarekpdf: empty overlay")
 	}
-	c := Overlay{Ops: append([]byte(nil), o.Ops...)}
+	// Canvas output is already a private copy, and its embedded fonts are
+	// immutable, so those are shared.
+	c := Overlay{Ops: append([]byte(nil), o.Ops...), textFonts: o.textFonts, glyphs: o.glyphs}
+	for name := range o.textFonts {
+		if _, clash := o.Fonts[name]; clash {
+			return fmt.Errorf("sarekpdf: resource name %q used twice", name)
+		}
+	}
 	if len(o.Fonts) > 0 {
 		c.Fonts = make(map[string]StandardFont, len(o.Fonts))
 		for name, f := range o.Fonts {
@@ -250,6 +263,22 @@ func (e *Editor) Save(ctx context.Context, w io.Writer, opts ...SaveOption) erro
 			}
 		}
 	}
+	// Every embedded font is written once, with the glyphs of all pages.
+	e.fonts = &fontUse{}
+	defer func() { e.fonts = nil }()
+	for _, p := range e.pages {
+		for _, o := range p.draws {
+			names := make([]string, 0, len(o.textFonts))
+			for name := range o.textFonts {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				f := o.textFonts[name]
+				e.fonts.add(f, o.glyphs[f], c.alloc)
+			}
+		}
+	}
 	for i, p := range e.pages {
 		if i&63 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -268,6 +297,9 @@ func (e *Editor) Save(ctx context.Context, w io.Writer, opts ...SaveOption) erro
 		}
 		pd["Parent"] = root
 		cw.Write(refs[i], pd)
+	}
+	if err := e.fonts.writeFonts(c, cw); err != nil {
+		return err
 	}
 
 	cat := pdf.Dict{"Type": pdf.Name("Catalog"), "Pages": root}
@@ -537,7 +569,7 @@ func (e *Editor) paintOverlays(c *copier, cw *pdf.CompactWriter, p *EditPage, to
 			}
 		}
 		ref := c.alloc()
-		cw.Write(ref, formXObject(o, p.w, p.h))
+		cw.Write(ref, formXObject(o, p.w, p.h, e.fonts))
 		xo[name] = ref
 		ops = append(ops, "q "...)
 		ops = append(ops, cm...)
@@ -548,10 +580,13 @@ func (e *Editor) paintOverlays(c *copier, cw *pdf.CompactWriter, p *EditPage, to
 	return ops
 }
 
-func formXObject(o Overlay, w, h float64) *pdf.Stream {
+func formXObject(o Overlay, w, h float64, used *fontUse) *pdf.Stream {
 	res := pdf.Dict{}
-	if len(o.Fonts) > 0 {
+	if len(o.Fonts) > 0 || len(o.textFonts) > 0 {
 		fonts := pdf.Dict{}
+		for name, f := range o.textFonts {
+			fonts[pdf.Name(name)] = used.refs[f]
+		}
 		for name, f := range o.Fonts {
 			fd := pdf.Dict{"Type": pdf.Name("Font"), "Subtype": pdf.Name("Type1"), "BaseFont": pdf.Name(f)}
 			if f != Symbol && f != ZapfDingbats {

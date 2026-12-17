@@ -53,6 +53,13 @@ func onePage(pageAttrs, ops string, extra ...string) []byte {
 	return rawPDF(append(objs, extra...)...)
 }
 
+func must(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func mustOpen(t *testing.T, data []byte) *Document {
 	t.Helper()
 	d, err := OpenBytes(data)
