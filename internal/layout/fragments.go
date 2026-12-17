@@ -165,9 +165,12 @@ func buildFragments(glyphs []content.Glyph, page model.Rect) []*frag {
 		}
 		if g.NoText {
 			// Part of a character or syllable another glyph carries: it
-			// adds no text, but the word runs on over it, so the gap to
-			// the next letter is measured from its end.
-			if cur != nil && !cur.rotated && g.Horizontal() && sameLine(cur, g, bb) {
+			// adds no text. A spacing one (a consonant of a reordered
+			// syllable) carries the word on, so the gap to the next letter
+			// is measured from its end; a mark-like one (an Arabic
+			// letter's dots drawn apart) does not, wherever it is drawn.
+			if cur != nil && !cur.rotated && g.Horizontal() && sameLine(cur, g, bb) &&
+				g.End.X-g.Origin.X > 0.01*g.Size {
 				cur.lastX1 = max(cur.lastX1, g.End.X, g.Origin.X)
 				cur.bbox = cur.bbox.Union(bb)
 			}

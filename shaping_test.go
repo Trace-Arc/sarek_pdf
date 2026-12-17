@@ -226,3 +226,36 @@ func TestSplitGlyphExtractsOnce(t *testing.T) {
 		t.Fatalf("extracted %q", text)
 	}
 }
+
+// TestSplitGlyphKeepsWordSpaces: in right-to-left text whose letters are
+// drawn with their dots apart (zero-width glyphs standing for no text),
+// the space between words survives extraction.
+func TestSplitGlyphKeepsWordSpaces(t *testing.T) {
+	const (
+		gSpace = 1 + iota
+		gBet
+		gBody
+		gDots
+	)
+	// A wide body, and dots drawn left of their origin, as fonts draw a
+	// mark that sits over the end of a wide letter: placed, they start
+	// well to the right of the letter's origin.
+	glyphs := []tf.Glyph{{Runes: []rune{' '}, Advance: 250}, {Runes: []rune{0x05D1}, Advance: 1300},
+		{Advance: 1300, Box: &[4]int{0, 0, 1300, 700}}, {Box: &[4]int{-750, 600, -550, 700}}}
+	gsub := tf.Layout([]string{"hebr", "DFLT"}, []tf.Feature{{Tag: "ccmp", Lookups: []int{0}}},
+		[]tf.Lookup{{Type: 2, Subtables: [][]byte{tf.MultipleSubst(map[uint16][]uint16{gBet: {gBody, gDots}})}}})
+	// The font places the dots over the end of the letter by anchors.
+	gpos := tf.Layout([]string{"hebr", "DFLT"}, []tf.Feature{{Tag: "mark", Lookups: []int{0}}},
+		[]tf.Lookup{{Type: 4, Subtables: [][]byte{tf.MarkAttach(
+			map[uint16][2]int{gDots: {-650, 600}}, map[uint16][2]int{gBody: {1200, 700}})}}})
+	f := loadTestFont(t, tf.Build(tf.Font{Name: "Split RTL Test", Glyphs: glyphs,
+		Tables: map[string][]byte{"GSUB": gsub, "GPOS": gpos, "GDEF": tf.GDEF(map[uint16]int{gDots: 3})}}))
+	text := "בבב בב בבב"
+	out := drawDoc(t, func(c *Canvas) {
+		c.SetFont(14, f)
+		c.FillText(40, 50, text)
+	})
+	if got, _ := out.Text(context.Background()); strings.TrimSpace(got) != text {
+		t.Fatalf("extracted %q, want %q", got, text)
+	}
+}
