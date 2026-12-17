@@ -38,7 +38,9 @@ type Flow struct {
 	faces  map[string]typeset.FaceID
 	fonts  [][]*Font // by face
 	images []*Image  // by reference given to the tree
-	err    error
+	// tracked maps the tree's tracked elements to their nodes.
+	tracked map[typeset.NodeID]Node
+	err     error
 }
 
 // Node is an element of a Flow.
@@ -69,6 +71,7 @@ type inherited struct {
 	align      TextAlign
 	dir        TextDirection
 	ws         WhiteSpace
+	wrap       OverflowWrap
 }
 
 // Edges holds a length for each side of a box, in points.
@@ -114,6 +117,19 @@ const (
 	WhiteSpacePreWrap
 )
 
+// OverflowWrap says whether a word too long for its line may break.
+type OverflowWrap uint8
+
+const (
+	wrapInherit OverflowWrap = iota
+	// WrapNormal breaks lines between words only: a longer word
+	// overflows its line.
+	WrapNormal
+	// WrapAnywhere breaks a word too long for a line between any two
+	// characters, so long addresses and part numbers stay in their box.
+	WrapAnywhere
+)
+
 // VerticalAlign places a cell's content within its row.
 type VerticalAlign uint8
 
@@ -140,8 +156,9 @@ type Style struct {
 	Align      TextAlign
 	// Direction is the base direction of paragraphs. TextAuto, on the
 	// root, takes each paragraph's direction from its first letter.
-	Direction  TextDirection
-	WhiteSpace WhiteSpace
+	Direction    TextDirection
+	WhiteSpace   WhiteSpace
+	OverflowWrap OverflowWrap
 
 	Margin     Edges // may be negative
 	Padding    Edges
@@ -195,7 +212,7 @@ func NewFlow(s Style) *Flow {
 		f.t = typeset.NewTree(typeset.Style{Size: 1}, nil, typeset.Limits{})
 		return f
 	}
-	root := inherited{size: s.Size, align: AlignStart, dir: TextAuto, ws: WhiteSpaceNormal}
+	root := inherited{size: s.Size, align: AlignStart, dir: TextAuto, ws: WhiteSpaceNormal, wrap: WrapNormal}
 	in, ts, err := f.compute(root, s, kindBlock)
 	if err != nil {
 		f.err = err
@@ -310,6 +327,18 @@ func (f *Flow) Image(parent Node, img *Image, s Style, width, height float64) No
 	}
 	f.images = append(f.images, img)
 	return f.node(f.t.Image(p.id, ts, float32(width), float32(height), len(f.images)-1), kindBlock, in)
+}
+
+// Track asks for the place of element n: PageLayout.Located is called
+// with its box on every page it is on.
+func (f *Flow) Track(n Node) {
+	if p, ok := f.parent(n); ok {
+		f.t.Track(p.id)
+		if f.tracked == nil {
+			f.tracked = map[typeset.NodeID]Node{}
+		}
+		f.tracked[p.id] = n
+	}
 }
 
 // Text adds text to parent. White space is handled as parent's
@@ -429,6 +458,12 @@ func (f *Flow) compute(p inherited, s Style, kind nodeKind) (inherited, typeset.
 		}
 		in.ws = s.WhiteSpace
 	}
+	if s.OverflowWrap != wrapInherit {
+		if s.OverflowWrap > WrapAnywhere {
+			return bad("overflow wrap", s.OverflowWrap)
+		}
+		in.wrap = s.OverflowWrap
+	}
 	if s.Orphans < 0 || s.Orphans > 255 || s.Widows < 0 || s.Widows > 255 {
 		return bad("orphans or widows", [2]int{s.Orphans, s.Widows})
 	}
@@ -455,8 +490,9 @@ func (f *Flow) compute(p inherited, s Style, kind nodeKind) (inherited, typeset.
 		Direction:  typeset.Direction(in.dir),
 		Border:     e(s.Border.Width), BorderColor: rgb(s.Border.Color),
 		VAlign: typeset.VAlign(s.VerticalAlign), ColSpan: uint16(s.ColSpan),
-		Spacing: float32(s.CellSpacing),
-		Orphans: uint8(s.Orphans), Widows: uint8(s.Widows),
+		Spacing:    float32(s.CellSpacing),
+		BreakWords: in.wrap == WrapAnywhere,
+		Orphans:    uint8(s.Orphans), Widows: uint8(s.Widows),
 	}
 	if s.Background != nil {
 		ts.Background, ts.HasBackground = rgb(*s.Background), true
@@ -544,6 +580,11 @@ type PageLayout struct {
 	// drawn, with the page's number and a canvas on which to draw
 	// headers, footers, page numbers or watermarks.
 	Decorate func(page int, c *Canvas)
+	// Located, if set, is called with the box of each element passed to
+	// Flow.Track on every page it is on, in display space; page is the
+	// page's number in the written or edited document. Use it to link to
+	// the element, or from it.
+	Located func(n Node, page int, box model.Rect)
 }
 
 // Common page sizes in points.
@@ -566,7 +607,8 @@ func (pl *PageLayout) spec() (typeset.PageSpec, error) {
 // layout lays out the flow and paints each page on a canvas, after the
 // operators in prefix, calling page with it. Every Save on the canvas
 // is restored when page is called.
-func (f *Flow) layout(ctx context.Context, pl PageLayout, prefix []byte, page func(c *Canvas) error) error {
+// first is the document's number for the flow's first page.
+func (f *Flow) layout(ctx context.Context, pl PageLayout, first int, prefix []byte, page func(c *Canvas) error) error {
 	if f.err != nil {
 		return f.err
 	}
@@ -588,6 +630,14 @@ func (f *Flow) layout(ctx context.Context, pl PageLayout, prefix []byte, page fu
 		}
 		if c.err != nil {
 			return fmt.Errorf("sarekpdf: page %d: %w", p.Number, c.err)
+		}
+		if pl.Located != nil && f.tracked != nil {
+			for _, r := range p.Rects {
+				if n, ok := f.tracked[r.Node]; ok {
+					pl.Located(n, first+p.Number-1, model.Rect{X0: float64(r.X), Y0: float64(r.Y),
+						X1: float64(r.X + r.W), Y1: float64(r.Y + r.H)})
+				}
+			}
 		}
 		return page(c)
 	})
@@ -684,7 +734,7 @@ func WriteFlow(ctx context.Context, w io.Writer, f *Flow, pl PageLayout, opts ..
 	// stream starts by flipping it to PDF space.
 	flip := append([]byte("1 0 0 -1 0 "), appendNum(nil, pl.Height)...)
 	flip = append(flip, " cm\n"...)
-	err := f.layout(ctx, pl, flip, func(cv *Canvas) error {
+	err := f.layout(ctx, pl, 1, flip, func(cv *Canvas) error {
 		// The canvas is used directly: its operators are written once,
 		// with the document's character IDs patched in.
 		content := cv.ops
@@ -749,7 +799,7 @@ func WriteFlow(ctx context.Context, w io.Writer, f *Flow, pl PageLayout, opts ..
 // edited document, and returns the number of pages added.
 func (e *Editor) AddFlow(ctx context.Context, f *Flow, pl PageLayout) (int, error) {
 	var added []*EditPage
-	err := f.layout(ctx, pl, nil, func(c *Canvas) error {
+	err := f.layout(ctx, pl, e.PageCount()+1, nil, func(c *Canvas) error {
 		p, err := e.AddPage(pl.Width, pl.Height)
 		if err != nil {
 			return err

@@ -18,6 +18,7 @@ package typeset
 
 // cellBox is one cell of a row being placed.
 type cellBox struct {
+	node  NodeID
 	style StyleID
 	x, w  float32 // border box
 	s     *surface
@@ -167,7 +168,7 @@ func (e *engine) layoutRow(id NodeID, cols, colX []float32, sp, tx, tw float32, 
 		col += span
 		_, _, l, r := e.boxEdges(cn.style)
 		s, h, err := e.layoutCell(c, x+l, max(w-l-r, 0))
-		row.cells = append(row.cells, cellBox{style: cn.style, x: x, w: w, s: s, h: h})
+		row.cells = append(row.cells, cellBox{node: c, style: cn.style, x: x, w: w, s: s, h: h})
 		if err != nil {
 			return row, err
 		}
@@ -194,8 +195,8 @@ func (e *engine) placePiece(r *rowBox, h float32, cuts []float32, align bool) {
 	for i := range r.cells {
 		c := &r.cells[i]
 		st := &e.t.styles.list[c.style]
-		if st.decorated() {
-			e.f.out.rects = append(e.f.out.rects, Rect{X: c.x, Y: y, W: c.w, H: h, Style: c.style, Border: st.Border})
+		if st.decorated() || e.t.nodes[c.node].tracked {
+			e.f.out.rects = append(e.f.out.rects, Rect{X: c.x, Y: y, W: c.w, H: h, Node: c.node, Style: c.style, Border: st.Border})
 		}
 		to := c.h
 		if cuts != nil {
@@ -559,6 +560,13 @@ func (e *engine) paragraphRange(indent float32) (lo, hi float32) {
 			if it.glue && wraps {
 				lo = max(lo, piece)
 				piece = 0
+			}
+			if e.t.styles.list[it.style].BreakWords && wraps {
+				// A word that may break anywhere sets no narrowest width.
+				lo = max(lo, piece)
+				piece = 0
+				line += it.w
+				continue
 			}
 			piece += it.w
 			line += it.w

@@ -154,6 +154,10 @@ type Style struct {
 	// Spacing is the space between the cells of a table, and between
 	// the cells and the table's border (CSS 2.2 §17.6.1 border-spacing).
 	Spacing float32
+	// BreakWords lets a word too long for a line break between any two
+	// characters (CSS Text 3 §5.5, overflow-wrap: anywhere), so a long
+	// address or part number wraps rather than overflowing.
+	BreakWords bool
 }
 
 func (s *Style) colSpan() int {

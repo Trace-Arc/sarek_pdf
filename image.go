@@ -35,6 +35,19 @@ func LoadImage(data []byte) (*Image, error) {
 	return &Image{im: im}, nil
 }
 
+// LoadImageScaled loads a JPEG, PNG or GIF file to show at most maxSide
+// pixels on its longer side, as for thumbnails: a larger image is
+// reduced (by averaging) before it is embedded, which keeps documents
+// small. A reduced JPEG is stored as a JPEG again and keeps its
+// orientation; a GIF shows its first frame.
+func LoadImageScaled(data []byte, maxSide int) (*Image, error) {
+	im, err := imgenc.DecodeScaled(data, maxSide)
+	if err != nil {
+		return nil, fmt.Errorf("sarekpdf: %w", err)
+	}
+	return &Image{im: im}, nil
+}
+
 // NewImage makes an Image from decoded pixels, for formats other than
 // JPEG and PNG or for generated images.
 func NewImage(img image.Image) (*Image, error) {

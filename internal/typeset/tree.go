@@ -28,9 +28,10 @@ type node struct {
 	off, n                    uint32  // text span in Tree.text
 	// aux is, for a table, its index in Tree.tables; for a row, the
 	// number of columns its cells span so far.
-	aux   int32
-	depth uint16
-	kind  nodeKind
+	aux     int32
+	depth   uint16
+	kind    nodeKind
+	tracked bool // its boxes are reported in Page.Rects
 }
 
 // Limits bound the size of a Tree, so hostile input cannot exhaust
@@ -136,6 +137,19 @@ func (t *Tree) Style(id StyleID) Style { return t.styles.list[id] }
 
 // Face returns a face by ID.
 func (t *Tree) Face(id FaceID) Face { return t.faces[id] }
+
+// Track asks for element id's boxes on every page to be reported in
+// Page.Rects, whether or not it paints anything.
+func (t *Tree) Track(id NodeID) {
+	if t.err == nil && id >= 0 && int(id) < len(t.nodes) && t.nodes[id].kind == elementNode {
+		t.nodes[id].tracked = true
+	}
+}
+
+// Tracked reports whether Track was called for id.
+func (t *Tree) Tracked(id NodeID) bool {
+	return id >= 0 && int(id) < len(t.nodes) && t.nodes[id].tracked
+}
 
 // AddFace adds a face and returns its ID.
 func (t *Tree) AddFace(f Face) FaceID {

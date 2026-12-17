@@ -275,6 +275,7 @@ classDiagram
         +Image(parent Node, *Image, Style, w, h float64) Node
         +Row / HeaderRow(table Node, Style) Node
         +Cell(row Node, Style) Node
+        +Track(n Node)
         +Err() error
     }
     class Style {
@@ -284,6 +285,7 @@ classDiagram
         +Align TextAlign
         +Direction TextDirection
         +WhiteSpace WhiteSpace
+        +OverflowWrap OverflowWrap
         +Margin, Padding Edges
         +Border Border
         +Indent float64
@@ -297,6 +299,7 @@ classDiagram
         +Width, Height float64
         +Margin Edges
         +Decorate func(page int, c *Canvas)
+        +Located func(n Node, page int, box model.Rect)
     }
     class Generation {
         <<functions>>
@@ -306,6 +309,7 @@ classDiagram
         <<immutable>>
         +LoadImage(data) (*Image, error)
         +NewImage(image.Image) (*Image, error)
+        +LoadImageScaled(data, maxSide) (*Image, error)
         +Size() (width, height int)
     }
     class Font {
@@ -484,7 +488,12 @@ sets. Images are blocks of their own (in a block or a cell), shrunk to
 fit their container's width and the page's height with their
 proportions kept, and moved to the next page rather than split.
 `Editor.AddFlow` lays out the same way onto pages appended to an
-edited document. Every word given to a flow extracts back from the output
+edited document. `Flow.Track` marks elements whose boxes
+`PageLayout.Located` reports, page by page, so callers can link to them
+or from them (for example from a marker on a drawing to a table row).
+`OverflowWrap: WrapAnywhere` lets a word too long for its line break
+between characters (never before a mark), so addresses stay in their
+cell. Every word given to a flow extracts back from the output
 (tested), and output is deterministic. Generating dense A4 pages of
 justified text takes about 0.6 ms and 115 allocations a page; a test
 enforces the allocation budget. Not yet supported: images within lines
@@ -499,6 +508,9 @@ display space through a matrix that also applies the Exif orientation, so
 photographs stored sideways appear upright. JPEG data is embedded without
 recompression and without its metadata (Exif, which may hold a location,
 comments, colour profiles); `Size` reports the displayed size.
+`LoadImageScaled` reduces an image larger than a given size before it is
+embedded (averaging the pixels it covers; JPEG stays JPEG and keeps its
+orientation), for thumbnails, and reads GIF files.
 
 `WithEncryption` saves with AES-256 (standard security handler, revision 6):
 a random file key, unlocked by the user and the owner password (a random owner

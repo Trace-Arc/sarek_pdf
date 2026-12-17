@@ -178,6 +178,34 @@ func SingleSubst(m map[uint16]uint16) []byte {
 	return t.b
 }
 
+// MultipleSubst returns a multiple substitution: each glyph of the map
+// becomes its sequence of glyphs.
+func MultipleSubst(m map[uint16][]uint16) []byte {
+	from := make([]uint16, 0, len(m))
+	for g := range m {
+		from = append(from, g)
+	}
+	sort.Slice(from, func(i, j int) bool { return from[i] < from[j] })
+	t := &blob{}
+	t.u16(1)
+	cRef := t.ref()
+	t.u16(len(from))
+	var refs []int
+	for range from {
+		refs = append(refs, t.ref())
+	}
+	t.put(Coverage(from...), 0, cRef)
+	for i, g := range from {
+		seq := &blob{}
+		seq.u16(len(m[g]))
+		for _, o := range m[g] {
+			seq.u16(int(o))
+		}
+		t.put(seq.b, 0, refs[i])
+	}
+	return t.b
+}
+
 // Ligature is a ligature glyph and its components.
 type Ligature struct {
 	Glyph      uint16

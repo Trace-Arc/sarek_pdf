@@ -345,3 +345,84 @@ func TestWriteFlowAllocationBudget(t *testing.T) {
 		t.Errorf("%.0f allocations per page, budget 160", per)
 	}
 }
+
+func TestTrackAndLinkToRows(t *testing.T) {
+	e := mustOpen(t, onePage("", "")).Edit()
+	f := NewFlow(Style{Fonts: []*Font{latinFont(t)}, Size: 10})
+	tb := f.Table(f.Root(), Style{}, Points(60), AutoWidth)
+	var ids []Node
+	for i := 0; i < 20; i++ {
+		r := f.Row(tb, Style{})
+		id := f.Cell(r, Style{})
+		f.Text(id, fmt.Sprintf("p1.%d", i+1))
+		f.Text(f.Cell(r, Style{}), "row text")
+		f.Track(id)
+		ids = append(ids, id)
+	}
+	type place struct {
+		page int
+		box  model.Rect
+	}
+	at := map[Node]place{}
+	pl := testPage
+	pl.Located = func(n Node, page int, box model.Rect) { at[n] = place{page, box} }
+	pages, err := e.AddFlow(context.Background(), f, pl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(at) != 20 {
+		t.Fatalf("%d rows located", len(at))
+	}
+	last := at[ids[19]]
+	if last.page != 1+pages || last.page < 3 {
+		t.Fatalf("last row on page %d of %d", last.page, 1+pages)
+	}
+	if b := at[ids[0]].box; b.X0 != 20 || b.X1 != 80 || b.Y0 != 20 {
+		t.Fatalf("first cell box %+v", b)
+	}
+	// Link from the drawing's page to the last row, and back.
+	p1, _ := e.Page(1)
+	if err := p1.AddLink(Link{Rect: model.Rect{X0: 10, Y0: 10, X1: 30, Y1: 30}, Page: last.page,
+		At: model.Point{X: last.box.X0, Y: last.box.Y0}}); err != nil {
+		t.Fatal(err)
+	}
+	pr, _ := e.Page(last.page)
+	if err := pr.AddLink(Link{Rect: last.box, Page: 1}); err != nil {
+		t.Fatal(err)
+	}
+	d := mustOpen(t, save(t, e))
+	if d.NumPages() != 1+pages {
+		t.Fatalf("%d pages", d.NumPages())
+	}
+}
+
+func TestOverflowWrapAnywhere(t *testing.T) {
+	url := "https:example.com." + strings.Repeat("abcdefghij", 8) // the test font has no slash
+	for _, wrap := range []OverflowWrap{WrapNormal, WrapAnywhere} {
+		f := NewFlow(Style{Fonts: []*Font{latinFont(t)}, Size: 10})
+		tb := f.Table(f.Root(), Style{}, Points(100), AutoWidth)
+		f.Text(f.Cell(f.Row(tb, Style{}), Style{OverflowWrap: wrap}), url)
+		data, _ := writeFlow(t, f, testPage)
+		pg, err := mustOpen(t, data).Page(context.Background(), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var right float64
+		var text strings.Builder
+		for _, b := range pg.Blocks {
+			if p, ok := b.(*model.Paragraph); ok {
+				for _, l := range p.Lines {
+					right = math.Max(right, l.BBox.X1)
+					text.WriteString(l.Text())
+				}
+			}
+		}
+		// An overflowing word runs off the page, where extraction stops.
+		if got := strings.ReplaceAll(text.String(), " ", ""); wrap == WrapAnywhere && got != url {
+			t.Fatalf("wrap %d: text %q", wrap, got)
+		}
+		if inside := right <= 20+100+0.01; inside != (wrap == WrapAnywhere) {
+			t.Fatalf("wrap %d: text reaches x=%.1f", wrap, right)
+		}
+	}
+}

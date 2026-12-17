@@ -444,6 +444,9 @@ func shapeRun(sc *scratch, a *runArena, s string, offs []int, text []rune, forms
 	emit := func(i int) {
 		a.glyphs = append(a.glyphs, buf[i].ID)
 		t := s[offs[buf[i].Char]:offs[buf[i].Char+1]] // a substring: no copy
+		if buf[i].Part {
+			t = "" // the first glyph of its sequence carries the text
+		}
 		if m, ok := mirrored[buf[i].Char]; ok && len(buf[i].More) == 0 {
 			t = m // the glyph shows the mirrored character
 		}

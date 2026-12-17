@@ -21,6 +21,9 @@ type Glyph struct {
 	Color     model.Color
 	Invisible bool
 	Space     bool // glyph is a space character
+	// NoText marks a glyph that draws part of a character another glyph
+	// stands for (font.Glyph.NoText): it adds no text.
+	NoText bool
 }
 
 // Horizontal reports whether the glyph runs left-to-right without rotation.
@@ -547,7 +550,7 @@ func (in *Interpreter) emit(g font.Glyph, origin, end, up model.Point, invisible
 		return
 	}
 	in.res.Glyphs = append(in.res.Glyphs, Glyph{
-		Text: g.Text, Origin: origin, End: end, Up: up, Size: sz,
+		Text: g.Text, NoText: g.NoText, Origin: origin, End: end, Up: up, Size: sz,
 		Font: in.gs.font, Color: in.gs.fillColor, Invisible: invisible,
 		Space: g.Space || g.Text == " ",
 	})

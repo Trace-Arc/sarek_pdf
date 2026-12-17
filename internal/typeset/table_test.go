@@ -367,7 +367,7 @@ func FuzzTables(f *testing.F) {
 				cols[i] = Column{Width: float32(i * 7)}
 			}
 		}
-		cs := Style{Display: TableCell, Size: 10, Padding: Edges{1, 1, 1, 1}, Border: Edges{float32(flags & 3), 1, 0, 1}}
+		cs := Style{Display: TableCell, Size: 10, Padding: Edges{1, 1, 1, 1}, Border: Edges{float32(flags & 3), 1, 0, 1}, BreakWords: flags&8 != 0}
 		tb := tr.Table(tr.Root(), Style{Size: 10, Spacing: float32(flags % 3), Direction: Direction(flags % 3)}, cols)
 		words := strings.Fields(text)
 		hd := tr.Element(tb, Style{Display: TableHeader, Size: 10})
@@ -474,5 +474,61 @@ func TestImageInCellAndStructure(t *testing.T) {
 		if tr.Err() == nil {
 			t.Errorf("%s: no error", name)
 		}
+	}
+}
+
+func TestBreakWords(t *testing.T) {
+	tr := newTree(t)
+	url := "https://example.com/" + strings.Repeat("x", 40) // 60 characters, 300pt
+	para(tr, Style{Size: 10, BreakWords: true}, "see "+url)
+	got := lines(run(t, tr, page100)[0])
+	want := []string{"see", url[:20], url[20:40], url[40:]}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("lines %q, want %q", got, want)
+	}
+	// Without it the word overflows its line.
+	tr = newTree(t)
+	para(tr, base(), "see "+url)
+	if got := lines(run(t, tr, page100)[0]); len(got) != 2 || got[1] != url {
+		t.Fatalf("lines %q", got)
+	}
+	// Marks stay with their base character.
+	tr = newTree(t)
+	para(tr, Style{Size: 10, BreakWords: true}, strings.Repeat("e\u0301", 30))
+	for _, l := range lines(run(t, tr, page100)[0]) {
+		if strings.HasPrefix(l, "\u0301") {
+			t.Fatalf("line starts with a mark: %q", l)
+		}
+	}
+}
+
+func TestTrackedBoxes(t *testing.T) {
+	tr := newTree(t)
+	b := tr.Element(tr.Root(), Style{Size: 10, Margin: Edges{Top: 5}})
+	tr.Text(b, strings.Repeat("word ", 30)) // 8 lines: crosses a page
+	tr.Track(b)
+	tb := tr.Table(tr.Root(), Style{Size: 10}, []Column{{Width: 50}, {}})
+	row := tr.Element(tb, Style{Display: TableRow, Size: 10})
+	tr.Text(tr.Element(row, Style{Display: TableCell, Size: 10}), "a")
+	c := tr.Element(row, Style{Display: TableCell, Size: 10})
+	tr.Text(c, "b")
+	tr.Track(c)
+	pages := runAll(t, tr, page100)
+	var got []Rect
+	for _, p := range pages {
+		for _, r := range p.rects {
+			if tr.Tracked(r.Node) {
+				got = append(got, r)
+			}
+		}
+	}
+	if len(got) != 3 || got[0].Node != b || got[1].Node != b || got[2].Node != c {
+		t.Fatalf("tracked %+v", got)
+	}
+	if got[0].Y != 15 || got[0].H != 45 || got[1].Y != 10 {
+		t.Fatalf("block pieces %+v", got[:2])
+	}
+	if got[2].X != 60 || got[2].W != 50 || got[2].H != 10 {
+		t.Fatalf("cell box %+v", got[2])
 	}
 }
