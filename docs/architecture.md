@@ -212,6 +212,24 @@ classDiagram
         +Size() (width, height float64)
         +Draw(Overlay) error
         +DrawCanvas(*Canvas) error
+        +AddNote(Note) (NoteRef, error)
+        +AddLink(Link) error
+    }
+    class Note {
+        +At model.Point
+        +Contents, Author, Subject, Name string
+        +Color model.Color
+        +Opacity float64
+        +Icon NoteIcon
+        +Open, Locked bool
+        +Created, Modified time.Time
+        +ReplyTo NoteRef
+    }
+    class Link {
+        +Rect model.Rect
+        +URL string
+        +Page int
+        +At model.Point
     }
     class Canvas {
         +Save() / Restore()
@@ -304,6 +322,8 @@ classDiagram
     EditPage ..> Overlay : accepts
     EditPage ..> Canvas : accepts
     Canvas ..> Overlay : produces
+    EditPage ..> Note : accepts
+    EditPage ..> Link : accepts
 ```
 
 `Editor` writes a complete new file and never changes the `Document` or its
@@ -320,6 +340,14 @@ as cubic Béziers within 0.03 % of the true circle), filling, stroking and
 clipping, in the same display space. Style applies when a path is painted;
 transformations and `Save`/`Restore` must come between paths. Errors are sticky
 and reported by `Overlay`.
+
+`AddNote` writes a sticky note (text annotation) with its pop-up, its own drawn
+icon (so every reader shows the same one), Unicode author and contents, optional
+dates, opacity, lock flags and replies (`IRT`/`RT`). The icon's top-left corner
+is anchored at the given point and stays upright and unscaled on rotated or
+zoomed pages. `AddLink` writes a link to a URL (non-ASCII percent-encoded as
+UTF-8) or to a point on any page of the edited document, added pages included.
+Notes written this way are found again by `RemoveAnnotations`.
 
 ### 3.2 Result model (`model`)
 
