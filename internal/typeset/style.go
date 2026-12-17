@@ -41,6 +41,9 @@ const (
 	// TableCell is a cell, the child of a row. Its content is laid out
 	// as in a block.
 	TableCell
+	// Replaced is a block whose content is an image, added with
+	// Tree.Image (CSS 2.2 §10.3.4 block-level replaced elements).
+	Replaced
 )
 
 // TextAlign is the horizontal alignment of lines (CSS Text 3 §7.1).
@@ -196,7 +199,7 @@ func (s *Style) validate(faces int) error {
 	case !s.Margin.valid(true) || !s.Padding.valid(false) || !s.Border.valid(false) || !finite(s.Indent) ||
 		!finite(s.Spacing) || s.Spacing < 0:
 		return fmt.Errorf("typeset: invalid box lengths")
-	case s.Display > TableCell || s.Align > AlignRight || s.WhiteSpace > WSPreWrap ||
+	case s.Display > Replaced || s.Align > AlignRight || s.WhiteSpace > WSPreWrap ||
 		s.BreakBefore > BreakPage || s.BreakAfter > BreakPage || s.BreakInside > BreakAvoid ||
 		s.Direction > DirRTL || s.VAlign > VAlignBottom:
 		return fmt.Errorf("typeset: invalid enumerated style value")

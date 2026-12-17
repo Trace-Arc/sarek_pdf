@@ -76,6 +76,7 @@ type Tree struct {
 	styles styleTable
 	faces  []Face
 	tables []tableInfo
+	images []imageInfo
 	lim    Limits
 	err    error
 }
@@ -86,6 +87,13 @@ type Tree struct {
 type Column struct {
 	Width   float32
 	Percent bool
+}
+
+// imageInfo is the content of a Replaced element: its natural size in
+// points and the caller's reference to the image.
+type imageInfo struct {
+	w, h float32
+	ref  int
 }
 
 type tableInfo struct {
@@ -161,8 +169,8 @@ func (t *Tree) Element(parent NodeID, s Style) NodeID {
 		t.err = err
 		return NoNode
 	}
-	if s.Display == Table {
-		t.err = errors.New("typeset: tables are added with Tree.Table")
+	if s.Display == Table || s.Display == Replaced {
+		t.err = errors.New("typeset: tables and images are added with Tree.Table and Tree.Image")
 		return NoNode
 	}
 	if err := t.checkPlacement(parent, &s); err != nil {
@@ -200,15 +208,44 @@ func (t *Tree) Table(parent NodeID, s Style, cols []Column) NodeID {
 	return t.add(parent, node{kind: elementNode, style: t.styles.intern(s), aux: int32(len(t.tables) - 1)})
 }
 
+// Image appends an image to parent: a block of style s whose content is
+// an image w by h points (its natural size), shrunk if needed to fit its
+// container's width and the page's content height, keeping its
+// proportions. ref identifies the image for the caller; it is reported
+// in Page.Images.
+func (t *Tree) Image(parent NodeID, s Style, w, h float32, ref int) NodeID {
+	if !t.canAdd(parent) {
+		return NoNode
+	}
+	s.Display = Replaced
+	if err := s.validate(len(t.faces)); err != nil {
+		t.err = err
+		return NoNode
+	}
+	if !finite(w) || !finite(h) || w <= 0 || h <= 0 {
+		t.err = fmt.Errorf("typeset: invalid image size %vx%v", w, h)
+		return NoNode
+	}
+	if err := t.checkPlacement(parent, &s); err != nil {
+		t.err = err
+		return NoNode
+	}
+	t.images = append(t.images, imageInfo{w: w, h: h, ref: ref})
+	return t.add(parent, node{kind: elementNode, style: t.styles.intern(s), aux: int32(len(t.images) - 1)})
+}
+
 // checkPlacement enforces the table structure: tables in block
 // containers, rows in tables, cells in rows, within the column count.
 func (t *Tree) checkPlacement(parent NodeID, s *Style) error {
 	pn := &t.nodes[parent]
 	pd := t.styles.list[pn.style].Display
+	if pd == Replaced {
+		return errors.New("typeset: an image has no children")
+	}
 	switch s.Display {
-	case Table:
+	case Table, Replaced:
 		if pd != Block && pd != TableCell {
-			return errors.New("typeset: a table must be placed in a block or a cell")
+			return errors.New("typeset: tables and images must be placed in a block or a cell")
 		}
 	case TableRow, TableHeader:
 		if pd != Table {
@@ -244,8 +281,8 @@ func (t *Tree) Text(parent NodeID, s string) NodeID {
 		return NoNode
 	}
 	switch t.styles.list[t.nodes[parent].style].Display {
-	case Table, TableRow, TableHeader:
-		t.err = errors.New("typeset: text must be placed in a cell, not in a table or row")
+	case Table, TableRow, TableHeader, Replaced:
+		t.err = errors.New("typeset: text must not be placed in a table, row or image")
 		return NoNode
 	}
 	if len(t.text)+len(s) > t.lim.MaxText {
@@ -307,4 +344,4 @@ func (t *Tree) display(id NodeID) Display {
 }
 
 // blockLevel reports whether a display value starts a block box.
-func blockLevel(d Display) bool { return d == Block || d == Table }
+func blockLevel(d Display) bool { return d == Block || d == Table || d == Replaced }

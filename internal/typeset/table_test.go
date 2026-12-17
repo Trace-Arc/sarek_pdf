@@ -377,7 +377,11 @@ func FuzzTables(f *testing.F) {
 		for r := 0; r < 1+len(words)%5; r++ {
 			row := tr.Element(tb, Style{Display: TableRow, Size: 10})
 			for i := 0; i < k; i++ {
-				tr.Text(tr.Element(row, cs), text)
+				c := tr.Element(row, cs)
+				tr.Text(c, text)
+				if flags&4 != 0 && i == 0 {
+					tr.Image(c, Style{Size: 10}, float32(w%300)+1, float32(h%500)+1, r)
+				}
 			}
 		}
 		if tr.Err() != nil {
@@ -395,4 +399,80 @@ func FuzzTables(f *testing.F) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func images(t testing.TB, tr *Tree) [][]PlacedImage {
+	t.Helper()
+	var out [][]PlacedImage
+	err := Layout(context.Background(), tr, page100, func(p *Page) error {
+		out = append(out, append([]PlacedImage(nil), p.Images...))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestImagePlacementAndScaling(t *testing.T) {
+	tr := newTree(t)
+	tr.Image(tr.Root(), Style{Size: 10, Align: AlignCenter}, 40, 20, 7)
+	tr.Image(tr.Root(), Style{Size: 10}, 200, 50, 8) // too wide: shrunk to 100x25
+	got := images(t, tr)[0]
+	want := []PlacedImage{{X: 40, Y: 10, W: 40, H: 20, Ref: 7}, {X: 10, Y: 30, W: 100, H: 25, Ref: 8}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+	// Taller than the page's content: shrunk to fit it, proportions kept.
+	tr = newTree(t)
+	tr.Image(tr.Root(), Style{Size: 10, Direction: DirRTL}, 10, 100, 1)
+	if got := images(t, tr)[0][0]; got.H != 50 || got.W != 5 || got.X != 105 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestImageMovesToNextPage(t *testing.T) {
+	tr := newTree(t)
+	para(tr, base(), "a\nb\nc")
+	tr.Element(tr.Root(), Style{Size: 10})
+	para(tr, Style{Size: 10, WhiteSpace: WSPre}, "a\nb\nc") // 3 more lines: 40pt of 50 used
+	tr.Image(tr.Root(), Style{Size: 10}, 20, 25, 1)
+	pages := images(t, tr)
+	if len(pages) != 2 || len(pages[0]) != 0 || pages[1][0].Y != 10 {
+		t.Fatalf("pages %+v", pages)
+	}
+}
+
+func TestImageInCellAndStructure(t *testing.T) {
+	tr := newTree(t)
+	tb := tr.Table(tr.Root(), Style{Size: 10}, []Column{{}, {}})
+	row := tr.Element(tb, Style{Display: TableRow, Size: 10})
+	tr.Text(tr.Element(row, Style{Display: TableCell, Size: 10, VAlign: VAlignBottom}), "x")
+	tr.Image(tr.Element(row, Style{Display: TableCell, Size: 10}), Style{Size: 10}, 30, 30, 3)
+	pg := runAll(t, tr, page100)[0]
+	im := images(t, tr)[0]
+	// Content 100: text 5pt and image 30pt wide, 65pt shared by 5:30.
+	if len(im) != 1 || im[0].Y != 10 || im[0].H != 30 {
+		t.Fatalf("image %+v", im)
+	}
+	if pg.frags[0].y != 10+20+8 {
+		t.Fatalf("text not aligned to the image's bottom: %+v", pg.frags[0])
+	}
+	for name, build := range map[string]func(*Tree){
+		"child of image": func(tr *Tree) { tr.Text(tr.Image(tr.Root(), base(), 1, 1, 0), "x") },
+		"image in span": func(tr *Tree) {
+			tr.Image(tr.Element(tr.Root(), Style{Display: Inline, Size: 10}), base(), 1, 1, 0)
+		},
+		"zero size":   func(tr *Tree) { tr.Image(tr.Root(), base(), 0, 1, 0) },
+		"via Element": func(tr *Tree) { tr.Element(tr.Root(), Style{Display: Replaced, Size: 10}) },
+		"image in a row": func(tr *Tree) {
+			tr.Image(tr.Element(tr.Table(tr.Root(), base(), []Column{{}}), Style{Display: TableRow, Size: 10}), base(), 1, 1, 0)
+		},
+	} {
+		tr := newTree(t)
+		build(tr)
+		if tr.Err() == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
 }

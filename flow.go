@@ -33,11 +33,12 @@ import (
 // not safe for concurrent building; once built, it may be laid out by
 // several goroutines at once.
 type Flow struct {
-	t     *typeset.Tree
-	nodes []flowNode
-	faces map[string]typeset.FaceID
-	fonts [][]*Font // by face
-	err   error
+	t      *typeset.Tree
+	nodes  []flowNode
+	faces  map[string]typeset.FaceID
+	fonts  [][]*Font // by face
+	images []*Image  // by reference given to the tree
+	err    error
 }
 
 // Node is an element of a Flow.
@@ -277,6 +278,40 @@ func (f *Flow) Table(parent Node, s Style, columns ...ColumnWidth) Node {
 	return f.node(f.t.Table(p.id, ts, cols), kindTable, in)
 }
 
+// Image adds an image to parent (a block or a cell), as a block of its
+// own, aligned horizontally by the Align of s. width and height are in
+// points: zero for both gives the image's pixel size at 96 pixels per
+// inch, zero for one keeps the image's proportions. An image wider than
+// its container, or taller than a page's content area, is shrunk to fit,
+// keeping its proportions; it moves to the next page rather than being
+// split.
+func (f *Flow) Image(parent Node, img *Image, s Style, width, height float64) Node {
+	p, ok := f.parent(parent)
+	if !ok {
+		return -1
+	}
+	if img == nil || !finite(width, height) || width < 0 || height < 0 || width > 1e6 || height > 1e6 {
+		f.err = errors.New("sarekpdf: Image needs an image and a valid size")
+		return -1
+	}
+	pw, ph := img.Size()
+	switch {
+	case width == 0 && height == 0:
+		width, height = float64(pw)*0.75, float64(ph)*0.75
+	case width == 0:
+		width = height * float64(pw) / float64(ph)
+	case height == 0:
+		height = width * float64(ph) / float64(pw)
+	}
+	in, ts, err := f.compute(p.text, s, kindBlock)
+	if err != nil {
+		f.err = err
+		return -1
+	}
+	f.images = append(f.images, img)
+	return f.node(f.t.Image(p.id, ts, float32(width), float32(height), len(f.images)-1), kindBlock, in)
+}
+
 // Text adds text to parent. White space is handled as parent's
 // WhiteSpace says. Text may not contain control characters other than
 // tab, line feed, carriage return and form feed.
@@ -440,7 +475,7 @@ func (f *Flow) compute(p inherited, s Style, kind nodeKind) (inherited, typeset.
 
 func rgb(c model.Color) uint32 { return uint32(c.R)<<16 | uint32(c.G)<<8 | uint32(c.B) }
 
-func color(v uint32) model.Color {
+func toColor(v uint32) model.Color {
 	return model.Color{R: uint8(v >> 16), G: uint8(v >> 8), B: uint8(v)}
 }
 
@@ -562,21 +597,21 @@ func (f *Flow) layout(ctx context.Context, pl PageLayout, prefix []byte, page fu
 	return err
 }
 
-// paint draws a laid-out page: boxes first, then text.
+// paint draws a laid-out page: boxes first, then images, then text.
 func (f *Flow) paint(p *typeset.Page, c *Canvas) {
 	for i := range p.Rects {
 		r := &p.Rects[i]
 		st := f.t.Style(r.Style)
 		x, y, w, h := float64(r.X), float64(r.Y), float64(r.W), float64(r.H)
 		if st.HasBackground {
-			c.SetFillColor(color(st.Background))
+			c.SetFillColor(toColor(st.Background))
 			c.Rect(x, y, w, h)
 			c.Fill(NonZero)
 		}
 		b := r.Border
 		if b.Top > 0 || b.Right > 0 || b.Bottom > 0 || b.Left > 0 {
 			// Each side is a filled band inside the box's edge.
-			c.SetFillColor(color(st.BorderColor))
+			c.SetFillColor(toColor(st.BorderColor))
 			band := func(x, y, w, h float32) {
 				if w > 0 && h > 0 {
 					c.Rect(float64(x), float64(y), float64(w), float64(h))
@@ -589,6 +624,9 @@ func (f *Flow) paint(p *typeset.Page, c *Canvas) {
 			c.Fill(NonZero)
 		}
 	}
+	for _, im := range p.Images {
+		c.DrawImage(f.images[im.Ref], float64(im.X), float64(im.Y), float64(im.W), float64(im.H))
+	}
 	face, size, col, dir := typeset.FaceID(0), float32(-1), uint32(1<<24), TextDirection(255)
 	for i := range p.Frags {
 		fr := &p.Frags[i]
@@ -599,7 +637,7 @@ func (f *Flow) paint(p *typeset.Page, c *Canvas) {
 		}
 		if st.Color != col {
 			col = st.Color
-			c.SetFillColor(color(col))
+			c.SetFillColor(toColor(col))
 		}
 		d := TextLTR
 		if fr.RTL {
@@ -640,7 +678,7 @@ func WriteFlow(ctx context.Context, w io.Writer, f *Flow, pl PageLayout, opts ..
 		cw.Encrypt(enc)
 	}
 	catalog, root := c.alloc(), c.alloc()
-	used := &fontUse{}
+	used, images := &fontUse{}, &imageUse{}
 	var kids pdf.Array
 	// The canvas draws in display space (y down); each page's content
 	// stream starts by flipping it to PDF space.
@@ -662,6 +700,17 @@ func WriteFlow(ctx context.Context, w io.Writer, f *Flow, pl PageLayout, opts ..
 				fonts[pdf.Name(name)] = used.refs[font]
 			}
 			res["Font"] = fonts
+		}
+		if len(cv.imageNames) > 0 {
+			byName := make(map[string]*Image, len(cv.imageNames))
+			for img, name := range cv.imageNames {
+				byName[name] = img
+			}
+			xo := pdf.Dict{}
+			for _, name := range sortedImageNames(byName) { // in order: object numbers are reproducible
+				xo[pdf.Name(name)] = images.ref(byName[name], c, cw)
+			}
+			res["XObject"] = xo
 		}
 		if len(cv.opacity) > 0 {
 			gs := pdf.Dict{}

@@ -488,6 +488,10 @@ func (e *engine) columnRanges(id NodeID) (mins, maxs []float32) {
 func (e *engine) intrinsic(id NodeID) (lo, hi float32) {
 	t := e.t
 	n := &t.nodes[id]
+	if t.styles.list[n.style].Display == Replaced {
+		w := t.images[n.aux].w
+		return min(w, minImageWidth), w
+	}
 	if t.styles.list[n.style].Display == Table {
 		mins, maxs := e.columnRanges(id)
 		st := &t.styles.list[n.style]

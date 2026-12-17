@@ -17,8 +17,9 @@ High-performance, dependency-free PDF extraction for Go, Python and .NET.
   encryption (RC4 40/128, AES-128, AES-256 R5/R6)
 * **Generation**: lay out paragraphs, styled text and tables into new PDF pages, or append
   them to an existing PDF: line breaking, justification, orphans and widows, tables whose rows
-  move or split across pages with repeated header rows; right-to-left and mixed text, shaped
-  with embedded TrueType fonts; streamed page by page
+  move or split across pages with repeated header rows; images (JPEG embedded without
+  recompression, PNG with transparency, photo orientation applied); right-to-left and mixed text,
+  shaped with embedded TrueType fonts; streamed page by page
 * Optional, **constrained** language-model correction — off by default, with a guard that
   rejects any change that is not a local extraction repair (zero hallucination)
 
@@ -131,8 +132,10 @@ pages, err := sarekpdf.WriteFlow(ctx, out, f, sarekpdf.PageLayout{
 })
 ```
 
-`Editor.AddFlow` appends the same content to an existing PDF being edited. A complete
-example, with page numbers and an Arabic paragraph, is in `examples/flow`.
+Images go in a flow with `f.Image(parent, img, style, width, height)` (`img` from
+`sarekpdf.LoadImage`), or on any page with `Canvas.DrawImage`. `Editor.AddFlow` appends the
+same content to an existing PDF being edited. A complete example, with page numbers,
+photographs and an Arabic paragraph, is in `examples/flow`.
 
 ### Python
 
