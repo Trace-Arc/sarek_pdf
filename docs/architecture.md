@@ -205,7 +205,13 @@ classDiagram
         +Page(n int) (*EditPage, error)
         +AddPage(width, height float64) (*EditPage, error)
         +RemoveAnnotations(match func(Annotation) bool)
-        +Save(ctx, w io.Writer) error
+        +Save(ctx, w io.Writer, ...SaveOption) error
+    }
+    class Encryption {
+        +UserPassword string
+        +OwnerPassword string
+        +Permissions Permission
+        +Rand io.Reader
     }
     class EditPage {
         +Number() int
@@ -324,6 +330,7 @@ classDiagram
     Canvas ..> Overlay : produces
     EditPage ..> Note : accepts
     EditPage ..> Link : accepts
+    Editor ..> Encryption : WithEncryption
 ```
 
 `Editor` writes a complete new file and never changes the `Document` or its
@@ -348,6 +355,16 @@ is anchored at the given point and stays upright and unscaled on rotated or
 zoomed pages. `AddLink` writes a link to a URL (non-ASCII percent-encoded as
 UTF-8) or to a point on any page of the edited document, added pages included.
 Notes written this way are found again by `RemoveAnnotations`.
+
+`WithEncryption` saves with AES-256 (standard security handler, revision 6):
+a random file key, unlocked by the user and the owner password (a random owner
+password when none is given), permissions protected by `Perms`, metadata
+encrypted. `internal/pdf.Encryptor` encrypts each stream and each object
+stream as a whole; the encryption dictionary and cross-reference stream stay
+unencrypted, as required. PDF 1.7 output declares the matching extension
+level. Passwords are limited to printable ASCII until SASLprep (Unicode
+normalisation) is implemented, so a password is never prepared differently
+from how a reader prepares it.
 
 ### 3.2 Result model (`model`)
 
