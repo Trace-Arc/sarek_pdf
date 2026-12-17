@@ -30,10 +30,12 @@ type Fragment struct {
 }
 
 // Rect is the box of a decorated element (one with a background or a
-// border), or the part of it on one page. Rects are listed in painting
-// order: a page's rects are painted before its text.
+// border) or a tracked one (Tree.Track), or the part of it on one page.
+// Rects are listed in painting order: a page's rects are painted before
+// its text. A tracked element that paints nothing still has its Rect.
 type Rect struct {
 	X, Y, W, H float32
+	Node       NodeID
 	Style      StyleID // the element's style: background and border colour
 	// Border is the border width of each side to draw. A side where the
 	// box is split by a page break is not drawn (CSS Fragmentation 3 §5.4,
@@ -148,6 +150,7 @@ type flow struct {
 // its Rect on the current surface, or -1 until its top is known (the
 // margins above it can still collapse with its first child's).
 type openBox struct {
+	node  NodeID
 	style StyleID
 	x, w  float32
 	rect  int
@@ -248,9 +251,9 @@ func (e *engine) block(id NodeID, x, w float32) error {
 	e.margin(st.Margin.Top)
 	x += st.Margin.Left
 	w -= st.Margin.Left + st.Margin.Right
-	deco := st.decorated()
+	deco := st.decorated() || n.tracked
 	if deco {
-		e.f.open = append(e.f.open, openBox{style: n.style, x: x, w: max(w, 0), rect: -1})
+		e.f.open = append(e.f.open, openBox{node: id, style: n.style, x: x, w: max(w, 0), rect: -1})
 	}
 	b, p := &st.Border, &st.Padding
 	// Padding and borders separate the margins of a box and its first
@@ -372,7 +375,7 @@ func (e *engine) begin() error {
 func (e *engine) openRect(i int, y float32, cont bool) {
 	b := &e.f.open[i]
 	st := &e.t.styles.list[b.style]
-	r := Rect{X: b.x, Y: e.f.top + y, W: b.w, Style: b.style, Border: st.Border}
+	r := Rect{X: b.x, Y: e.f.top + y, W: b.w, Node: b.node, Style: b.style, Border: st.Border}
 	if cont {
 		r.Border.Top = 0
 	}

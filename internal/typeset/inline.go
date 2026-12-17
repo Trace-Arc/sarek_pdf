@@ -2,6 +2,7 @@ package typeset
 
 import (
 	"math"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Trace-Arc/sarek_pdf/internal/bidi"
@@ -318,6 +319,7 @@ func (e *engine) step(it *item, x float32) float32 {
 // opportunity before it overflows its line rather than being split.
 func (e *engine) breakLines(block StyleID, w, indent float32) {
 	e.lines = e.lines[:0]
+	e.breakLongWords(w)
 	items := e.items
 	start, bp, words := 0, -1, 0
 	x, lineIndent := indent, indent
@@ -367,6 +369,90 @@ func (e *engine) breakLines(block StyleID, w, indent float32) {
 	if start < len(items) {
 		e.closeLine(block, start, len(items), lineIndent, true, false)
 	}
+}
+
+// breakLongWords splits every word wider than w whose style allows it
+// into pieces that fit, with a break opportunity between them. Marks
+// stay with the character before them.
+func (e *engine) breakLongWords(w float32) {
+	long := false
+	for i := range e.items {
+		it := &e.items[i]
+		if it.kind == itWord && it.w > w+epsilon && e.t.styles.list[it.style].BreakWords &&
+			e.t.styles.list[it.style].WhiteSpace.wraps() {
+			long = true
+			break
+		}
+	}
+	if !long || w <= 0 {
+		return
+	}
+	text := e.t.text
+	out := e.split[:0]
+	for _, it := range e.items {
+		st := &e.t.styles.list[it.style]
+		if it.kind != itWord || it.w <= w+epsilon || !st.BreakWords || !st.WhiteSpace.wraps() {
+			out = append(out, it)
+			continue
+		}
+		b := text[it.off : it.off+it.n]
+		rtl := it.level&1 == 1
+		face, size := e.t.faces[st.Face], st.Size
+		start := 0 // where the current piece starts
+		for i := 0; i < len(b); {
+			r, sz := utf8.DecodeRune(b[i:])
+			// Never break before a mark, a variation selector or a joiner:
+			// they belong to the character before them.
+			if i > start && !unicode.In(r, unicode.Mn, unicode.Me) && !(r >= 0xFE00 && r <= 0xFE0F) && r != 0x200D {
+				if pw, err := face.Measure(b[start:i+sz], rtl); err == nil && pw*size > w+epsilon {
+					piece := it
+					piece.off, piece.n = it.off+uint32(start), uint32(i-start)
+					piece.w = e.measureWord(it.style, b[start:i], rtl)
+					piece.glue = it.glue || start > 0
+					out = append(out, piece)
+					start = i
+				}
+			}
+			i += sz
+		}
+		piece := it
+		piece.off, piece.n = it.off+uint32(start), uint32(len(b)-start)
+		piece.w = e.measureWord(it.style, b[start:], rtl)
+		piece.glue = it.glue || start > 0
+		out = append(out, piece)
+	}
+	e.split = e.items[:0]
+	e.items = out
+}
+
+// measureWord returns the advance of text in style sid, through the
+// word cache.
+func (e *engine) measureWord(sid StyleID, b []byte, rtl bool) float32 {
+	st := &e.t.styles.list[sid]
+	k := 2 * int(st.Face)
+	if rtl {
+		k++
+	}
+	m := e.widths[k]
+	if w, ok := m[string(b)]; ok {
+		return w * st.Size
+	}
+	w, err := e.t.faces[st.Face].Measure(b, rtl)
+	if err != nil {
+		if e.err == nil {
+			e.err = err
+		}
+		return 0
+	}
+	if !finite(w) || w < 0 {
+		w = 0
+	}
+	if m == nil {
+		m = make(cache)
+		e.widths[k] = m
+	}
+	m[string(b)] = w
+	return w * st.Size
 }
 
 // closeLine records items[start:end] as a line. feed is set when the
