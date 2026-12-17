@@ -13,13 +13,13 @@ import (
 
 // monoFace: every character is half an em wide; ascent 0.8, descent 0.2,
 // so at size 10 a character is 5pt wide and a normal line is 10pt tall.
-func monoFace(t testing.TB) *Face {
+func monoFace(t testing.TB) *SimpleFace {
 	t.Helper()
 	adv := map[rune]float32{}
 	for r := rune(32); r < 127; r++ {
 		adv[r] = 0.5
 	}
-	f, err := NewFace("mono", Metrics{Ascent: 0.8, Descent: -0.2, Missing: 0.5}, adv)
+	f, err := NewFace("mono", Metrics{Ascent: 0.8, Descent: -0.2}, 0.5, adv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func monoFace(t testing.TB) *Face {
 func base() Style { return Style{Size: 10} }
 
 func newTree(t testing.TB) *Tree {
-	return NewTree(base(), []*Face{monoFace(t)}, Limits{})
+	return NewTree(base(), []Face{monoFace(t)}, Limits{})
 }
 
 type placed struct {
@@ -364,22 +364,22 @@ func TestBuilderErrors(t *testing.T) {
 	f := monoFace(t)
 	cases := map[string]func() *Tree{
 		"bad size": func() *Tree {
-			tr := NewTree(base(), []*Face{f}, Limits{})
+			tr := NewTree(base(), []Face{f}, Limits{})
 			tr.Element(tr.Root(), Style{Size: float32(math.NaN())})
 			return tr
 		},
 		"bad face": func() *Tree {
-			tr := NewTree(base(), []*Face{f}, Limits{})
+			tr := NewTree(base(), []Face{f}, Limits{})
 			tr.Element(tr.Root(), Style{Size: 10, Face: 3})
 			return tr
 		},
 		"bad parent": func() *Tree {
-			tr := NewTree(base(), []*Face{f}, Limits{})
+			tr := NewTree(base(), []Face{f}, Limits{})
 			tr.Text(tr.Text(tr.Root(), "x"), "y")
 			return tr
 		},
 		"depth": func() *Tree {
-			tr := NewTree(base(), []*Face{f}, Limits{MaxDepth: 3})
+			tr := NewTree(base(), []Face{f}, Limits{MaxDepth: 3})
 			n := tr.Root()
 			for i := 0; i < 5; i++ {
 				n = tr.Element(n, base())
@@ -387,14 +387,14 @@ func TestBuilderErrors(t *testing.T) {
 			return tr
 		},
 		"nodes": func() *Tree {
-			tr := NewTree(base(), []*Face{f}, Limits{MaxNodes: 3})
+			tr := NewTree(base(), []Face{f}, Limits{MaxNodes: 3})
 			for i := 0; i < 5; i++ {
 				tr.Text(tr.Root(), "x")
 			}
 			return tr
 		},
 		"text": func() *Tree {
-			tr := NewTree(base(), []*Face{f}, Limits{MaxText: 4})
+			tr := NewTree(base(), []Face{f}, Limits{MaxText: 4})
 			tr.Text(tr.Root(), "hello")
 			return tr
 		},
@@ -415,10 +415,10 @@ func TestBuilderErrors(t *testing.T) {
 }
 
 func TestInvalidInput(t *testing.T) {
-	if _, err := NewFace("x", Metrics{Ascent: 1, Descent: 0.5}, nil); err == nil {
+	if _, err := NewFace("x", Metrics{Ascent: 1, Descent: 0.5}, 0, nil); err == nil {
 		t.Error("positive descent accepted")
 	}
-	if _, err := NewFace("x", Metrics{Ascent: 1}, map[rune]float32{'a': float32(math.Inf(1))}); err == nil {
+	if _, err := NewFace("x", Metrics{Ascent: 1}, 0, map[rune]float32{'a': float32(math.Inf(1))}); err == nil {
 		t.Error("infinite advance accepted")
 	}
 	tr := newTree(t)
@@ -479,7 +479,7 @@ func FuzzLayout(f *testing.F) {
 	f.Add(strings.Repeat("x", 300), uint8(3), uint16(1), uint16(1))
 	face := monoFace(f)
 	f.Fuzz(func(t *testing.T, text string, ws uint8, w, h uint16) {
-		tr := NewTree(base(), []*Face{face}, Limits{})
+		tr := NewTree(base(), []Face{face}, Limits{})
 		p := tr.Element(tr.Root(), Style{Size: 10, WhiteSpace: WhiteSpace(ws % 4), Align: TextAlign(ws % 4)})
 		tr.Text(p, text)
 		spec := PageSpec{Width: float32(w%2000) + 1, Height: float32(h%2000) + 1}

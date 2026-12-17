@@ -3,9 +3,7 @@ package typeset
 import (
 	"context"
 	"fmt"
-	"math"
 	"sync"
-	"unicode/utf8"
 )
 
 // PageSpec is the page geometry in points.
@@ -14,9 +12,11 @@ type PageSpec struct {
 	Margin        Edges
 }
 
-// Fragment is a run of text in one style, placed on a page. Coordinates
-// are in points from the top-left corner of the page, y growing
-// downwards; Y is the baseline.
+// Fragment is a run of text in one style and one direction, placed on a
+// page. Coordinates are in points from the top-left corner of the page,
+// y growing downwards; Y is the baseline and X the left end of the run.
+// The text of a right-to-left run is in reading (logical) order; it is
+// drawn from its right end.
 type Fragment struct {
 	X, Y  float32
 	Width float32 // advance of the run, including justification
@@ -24,7 +24,22 @@ type Fragment struct {
 	// the run by justification.
 	WordSpacing float32
 	Style       StyleID
-	off, n      uint32 // text span in the page's text buffer
+	RTL         bool
+	off, n      uint32  // text span in the page's text buffer
+	top         float32 // top of the run's line, for splitting cells
+}
+
+// Rect is the box of a decorated element (one with a background or a
+// border), or the part of it on one page. Rects are listed in painting
+// order: a page's rects are painted before its text.
+type Rect struct {
+	X, Y, W, H float32
+	Style      StyleID // the element's style: background and border colour
+	// Border is the border width of each side to draw. A side where the
+	// box is split by a page break is not drawn (CSS Fragmentation 3 §5.4,
+	// box-decoration-break: slice); table cells are drawn whole on every
+	// page (clone).
+	Border Edges
 }
 
 // Page is one laid-out page. A Page passed to the Layout callback is
@@ -34,6 +49,7 @@ type Page struct {
 	Number        int // 1-based
 	Width, Height float32
 	Frags         []Fragment
+	Rects         []Rect
 	text          []byte
 }
 
@@ -43,8 +59,8 @@ func (p *Page) Text(f *Fragment) []byte { return p.text[f.off : f.off+f.n] }
 
 // Layout lays out t on pages of the given geometry and calls emit with
 // each page in order as soon as the page is complete. It returns the
-// first error from the tree, the context, or emit. An empty tree yields
-// one empty page.
+// first error from the tree, the faces, the context, or emit. An empty
+// tree yields one empty page.
 func Layout(ctx context.Context, t *Tree, spec PageSpec, emit func(*Page) error) error {
 	if t.err != nil {
 		return t.err
@@ -58,10 +74,10 @@ func Layout(ctx context.Context, t *Tree, spec PageSpec, emit func(*Page) error)
 	e := enginePool.Get().(*engine)
 	defer e.release()
 	e.reset(ctx, t, spec, emit)
-	if err := e.block(t.Root(), spec.Margin.Left, e.cw); err != nil {
+	if err := e.block(t.Root(), spec.Margin.Left, e.f.cw); err != nil {
 		return err
 	}
-	if e.used || e.page.Number == 1 {
+	if e.f.used || e.page.Number == 1 {
 		return e.emitPage()
 	}
 	return nil
@@ -83,38 +99,49 @@ func (s *PageSpec) validate() error {
 // that fits exactly is not pushed to the next line or page.
 const epsilon = 1e-3
 
-type itemKind uint8
+// unbounded is the height of a flow that never breaks: a table cell is
+// laid out in one piece and split afterwards if it must be.
+const unbounded = 1e9
 
-const (
-	itWord itemKind = iota
-	itSpace
-	itTab
-	itNewline
-)
-
-// item is one unit of inline content: a word (or the part of a word
-// between break opportunities), a space run, a tab or a forced line feed.
-type item struct {
-	w     float32 // advance in points; tabs are resolved per line
-	off   uint32  // word: start in Tree.text
-	n     uint32  // word: byte length; space: number of spaces
-	style StyleID
-	kind  itemKind
-	// glue marks a word that may start a new line with no space before
-	// it: the break opportunity after a hyphen or a zero width space.
-	glue bool
-	// collapsible marks a space left by white space collapsing; it is
-	// removed at the start and end of a line (CSS Text 3 §4.1.2).
-	collapsible bool
+// surface is laid-out content: the page, or a table cell laid out on its
+// own. Fragment and Rect coordinates are relative to the surface.
+type surface struct {
+	frags []Fragment
+	rects []Rect
+	text  []byte
+	// cuts are the heights at which a cell's content may be split
+	// between pages: the ends of its lines and rows.
+	cuts []float32
 }
 
-type line struct {
-	start, end   int32 // items
-	spaces       int32 // space characters, for justification
-	width        float32
-	indent       float32
-	above, below float32 // extent above and below the baseline
-	last         bool    // ends the paragraph or a forced line: never justified
+func (s *surface) reset() {
+	s.frags, s.rects, s.text, s.cuts = s.frags[:0], s.rects[:0], s.text[:0], s.cuts[:0]
+}
+
+// flow is the state of one block formatting context being filled: the
+// page's content area, or a table cell.
+type flow struct {
+	out   *surface
+	paged bool    // breaks into pages; otherwise grows without limit
+	top   float32 // y of the content area's top on out
+	ch    float32 // height of the content area
+	cw    float32 // for the page flow: the content width
+	y     float32 // used height
+	used  bool    // something was placed on the current page
+	// Pending adjoining vertical margins, collapsed as they arrive
+	// (CSS 2.2 §8.3.1): the largest positive and the most negative.
+	marginPos, marginNeg float32
+	forceBreak           bool
+	open                 []openBox
+}
+
+// openBox is a decorated element being laid out. rect is the index of
+// its Rect on the current surface, or -1 until its top is known (the
+// margins above it can still collapse with its first child's).
+type openBox struct {
+	style StyleID
+	x, w  float32
+	rect  int
 }
 
 // engine holds the state of one layout. Engines are pooled, so the
@@ -124,36 +151,58 @@ type engine struct {
 	t    *Tree
 	spec PageSpec
 	emit func(*Page) error
+	err  error // first error from a face
 
-	cw, ch float32 // content area size
-	y      float32 // used height of the current page's content area
-	used   bool    // something was placed on the current page
-	// Pending adjoining vertical margins, collapsed as they arrive
-	// (CSS 2.2 §8.3.1): the largest positive and the most negative.
-	marginPos, marginNeg float32
-	forceBreak           bool
+	f     flow
+	page  Page
+	pageS surface
 
-	page      Page
+	// Inline content of the paragraph being laid out.
 	items     []item
 	lines     []line
-	lastSpace bool // the previous inline content ended in collapsible space
+	lastSpace bool      // the previous inline content ended in collapsible space
+	levels    bool      // the paragraph has right-to-left text: items carry levels
+	paraLevel uint8     // the paragraph's bidi embedding level
+	runes     []rune    // the paragraph's text, for the bidi algorithm
+	split     []item    // scratch for splitting words at direction changes
+	runs      []lineRun // scratch for reordering a line
+	widths    []cache   // measured words, by face and direction
+	faces     []Face    // the face each pair of widths was measured with
+
+	free []*surface // cell surfaces for reuse
 }
+
+type cache map[string]float32
 
 var enginePool = sync.Pool{New: func() any { return new(engine) }}
 
 func (e *engine) reset(ctx context.Context, t *Tree, spec PageSpec, emit func(*Page) error) {
-	e.ctx, e.t, e.spec, e.emit = ctx, t, spec, emit
-	e.cw = spec.Width - spec.Margin.Left - spec.Margin.Right
-	e.ch = spec.Height - spec.Margin.Top - spec.Margin.Bottom
-	e.y, e.used, e.marginPos, e.marginNeg, e.forceBreak = 0, false, 0, 0, false
-	e.page = Page{Number: 1, Width: spec.Width, Height: spec.Height,
-		Frags: e.page.Frags[:0], text: e.page.text[:0]}
+	e.ctx, e.t, e.spec, e.emit, e.err = ctx, t, spec, emit, nil
+	e.pageS.reset()
+	e.f = flow{out: &e.pageS, paged: true, top: spec.Margin.Top,
+		ch:   spec.Height - spec.Margin.Top - spec.Margin.Bottom,
+		cw:   spec.Width - spec.Margin.Left - spec.Margin.Right,
+		open: e.f.open[:0]}
+	e.page = Page{Number: 1, Width: spec.Width, Height: spec.Height}
+	// Measurements stay valid as long as the face is the same: faces are
+	// immutable.
+	if n := 2 * len(t.faces); len(e.widths) < n {
+		e.widths = append(e.widths, make([]cache, n-len(e.widths))...)
+		e.faces = append(e.faces, make([]Face, len(t.faces)-len(e.faces))...)
+	}
+	for i, f := range t.faces {
+		if e.faces[i] != f {
+			e.faces[i] = f
+			clear(e.widths[2*i])
+			clear(e.widths[2*i+1])
+		}
+	}
 }
 
 // release returns the engine to the pool, dropping references to the
 // caller's data and any buffer grown unusually large by one document.
 func (e *engine) release() {
-	e.ctx, e.t, e.emit = nil, nil, nil
+	e.ctx, e.t, e.emit, e.page = nil, nil, nil, Page{}
 	const keep = 1 << 16
 	if cap(e.items) > keep {
 		e.items = nil
@@ -161,11 +210,19 @@ func (e *engine) release() {
 	if cap(e.lines) > keep {
 		e.lines = nil
 	}
-	if cap(e.page.Frags) > keep {
-		e.page.Frags = nil
+	if cap(e.runes) > keep {
+		e.runes = nil
 	}
-	if cap(e.page.text) > keep*16 {
-		e.page.text = nil
+	if cap(e.pageS.frags) > keep || cap(e.pageS.text) > keep*16 {
+		e.pageS = surface{}
+	}
+	if len(e.widths) > 64 {
+		e.widths, e.faces = nil, nil
+	}
+	for i, m := range e.widths {
+		if len(m) > keep {
+			e.widths[i] = nil
+		}
 	}
 	enginePool.Put(e)
 }
@@ -177,26 +234,67 @@ func (e *engine) block(id NodeID, x, w float32) error {
 	n := &t.nodes[id]
 	st := &t.styles.list[n.style]
 	if st.BreakBefore == BreakPage {
-		e.forceBreak = true
+		e.f.forceBreak = true
 	}
 	e.margin(st.Margin.Top)
-	x += st.Margin.Left + st.Padding.Left
-	w -= st.Margin.Left + st.Margin.Right + st.Padding.Left + st.Padding.Right
-	if w < 0 {
-		w = 0
+	x += st.Margin.Left
+	w -= st.Margin.Left + st.Margin.Right
+	deco := st.decorated()
+	if deco {
+		e.f.open = append(e.f.open, openBox{style: n.style, x: x, w: max(w, 0), rect: -1})
 	}
-	if st.Padding.Top > 0 { // padding separates the margins of a box and its first child
+	b, p := &st.Border, &st.Padding
+	// Padding and borders separate the margins of a box and its first
+	// child.
+	if h := b.Top + p.Top; h > 0 {
 		if err := e.begin(); err != nil {
 			return err
 		}
-		e.advance(st.Padding.Top)
+		e.advance(h)
 	}
+	cx := x + b.Left + p.Left
+	cw := max(w-b.Left-p.Left-p.Right-b.Right, 0)
+	var err error
+	if st.Display == Table {
+		err = e.table(id, cx, cw)
+	} else {
+		err = e.children(id, cx, cw)
+	}
+	if err != nil {
+		return err
+	}
+	if h := b.Bottom + p.Bottom; h > 0 {
+		if err := e.begin(); err != nil {
+			return err
+		}
+		e.advance(h)
+	}
+	if deco {
+		k := len(e.f.open) - 1
+		if r := e.f.open[k].rect; r >= 0 {
+			rc := &e.f.out.rects[r]
+			rc.H = e.f.top + e.f.y - rc.Y
+		}
+		e.f.open = e.f.open[:k]
+	}
+	e.margin(st.Margin.Bottom)
+	if st.BreakAfter == BreakPage {
+		e.f.forceBreak = true
+	}
+	return nil
+}
+
+// children lays out the content of a block container: block children in
+// turn, and each run of consecutive inline children as a paragraph.
+func (e *engine) children(id NodeID, x, w float32) error {
+	t := e.t
+	n := &t.nodes[id]
 	first := true
 	for c := n.first; c != NoNode; {
-		switch t.display(c) {
-		case None:
+		switch d := t.display(c); {
+		case d == None:
 			c = t.nodes[c].next
-		case Block:
+		case blockLevel(d):
 			if err := e.block(c, x, w); err != nil {
 				return err
 			}
@@ -205,12 +303,12 @@ func (e *engine) block(id NodeID, x, w float32) error {
 			// Consecutive inline children form one paragraph, an
 			// anonymous block box (CSS 2.2 §9.2.1.1).
 			end := c
-			for end != NoNode && t.display(end) != Block {
+			for end != NoNode && !blockLevel(t.display(end)) {
 				end = t.nodes[end].next
 			}
 			var indent float32
 			if first {
-				indent = st.Indent
+				indent = t.styles.list[n.style].Indent
 			}
 			if err := e.paragraph(n.style, c, end, x, w, indent); err != nil {
 				return err
@@ -218,404 +316,157 @@ func (e *engine) block(id NodeID, x, w float32) error {
 			c, first = end, false
 		}
 	}
-	if st.Padding.Bottom > 0 {
-		if err := e.begin(); err != nil {
-			return err
-		}
-		e.advance(st.Padding.Bottom)
-	}
-	e.margin(st.Margin.Bottom)
-	if st.BreakAfter == BreakPage {
-		e.forceBreak = true
-	}
 	return nil
 }
 
 func (e *engine) margin(m float32) {
-	if m > e.marginPos {
-		e.marginPos = m
-	} else if m < e.marginNeg {
-		e.marginNeg = m
+	if m > e.f.marginPos {
+		e.f.marginPos = m
+	} else if m < e.f.marginNeg {
+		e.f.marginNeg = m
 	}
 }
 
 // begin is called before content is placed: it takes a pending forced
-// page break and applies the pending collapsed margin.
+// page break, applies the pending collapsed margin and fixes the top of
+// boxes opened since the last content.
 func (e *engine) begin() error {
-	if e.forceBreak {
-		e.forceBreak = false
-		if e.used {
+	if e.f.forceBreak {
+		e.f.forceBreak = false
+		if e.f.used && e.f.paged {
 			// Margins after a forced break are kept (CSS Fragmentation 3 §5.2).
-			pos, neg := e.marginPos, e.marginNeg
+			pos, neg := e.f.marginPos, e.f.marginNeg
 			if err := e.newPage(); err != nil {
 				return err
 			}
-			e.marginPos, e.marginNeg = pos, neg
+			e.f.marginPos, e.f.marginNeg = pos, neg
 		}
 	}
-	e.y += e.marginPos + e.marginNeg
-	if e.y < 0 {
-		e.y = 0
+	e.f.y += e.f.marginPos + e.f.marginNeg
+	if e.f.y < 0 {
+		e.f.y = 0
 	}
-	e.marginPos, e.marginNeg = 0, 0
+	e.f.marginPos, e.f.marginNeg = 0, 0
+	for i := range e.f.open {
+		if e.f.open[i].rect < 0 {
+			e.openRect(i, e.f.y, false)
+		}
+	}
 	return nil
 }
 
+// openRect starts the rect of open box i at height y of the flow;
+// cont marks a continuation on a new page, which has no top border.
+func (e *engine) openRect(i int, y float32, cont bool) {
+	b := &e.f.open[i]
+	st := &e.t.styles.list[b.style]
+	r := Rect{X: b.x, Y: e.f.top + y, W: b.w, Style: b.style, Border: st.Border}
+	if cont {
+		r.Border.Top = 0
+	}
+	b.rect = len(e.f.out.rects)
+	e.f.out.rects = append(e.f.out.rects, r)
+}
+
 func (e *engine) advance(h float32) {
-	e.y = min(e.y+h, e.ch)
-	e.used = true
+	e.f.y = min(e.f.y+h, e.f.ch)
+	e.f.used = true
 }
 
 func (e *engine) emitPage() error {
 	if err := e.ctx.Err(); err != nil {
 		return err
 	}
+	s := &e.pageS
+	e.page.Frags, e.page.Rects, e.page.text = s.frags, s.rects, s.text
 	return e.emit(&e.page)
 }
 
 // newPage emits the current page and starts the next. Pending margins
 // are dropped: margins at an unforced break are truncated
-// (CSS Fragmentation 3 §5.2).
+// (CSS Fragmentation 3 §5.2). Boxes still open end at the bottom of the
+// page, without their bottom border, and continue on the next page.
 func (e *engine) newPage() error {
+	for _, b := range e.f.open {
+		if b.rect >= 0 {
+			rc := &e.f.out.rects[b.rect]
+			rc.H = e.f.top + e.f.ch - rc.Y
+			rc.Border.Bottom = 0
+		}
+	}
 	if err := e.emitPage(); err != nil {
 		return err
 	}
 	e.page.Number++
-	e.page.Frags = e.page.Frags[:0]
-	e.page.text = e.page.text[:0]
-	e.y, e.used, e.marginPos, e.marginNeg = 0, false, 0, 0
+	e.pageS.reset()
+	e.f.y, e.f.used, e.f.marginPos, e.f.marginNeg = 0, false, 0, 0
+	for i := range e.f.open {
+		if e.f.open[i].rect >= 0 {
+			e.openRect(i, 0, true)
+		}
+	}
 	return nil
 }
 
-// ---- inline content ----
+// ---- cell surfaces ----
 
-func (e *engine) paragraph(block StyleID, first, end NodeID, x, w, indent float32) error {
-	e.items = e.items[:0]
-	e.lastSpace = true // white space at the start of a paragraph collapses away
-	for c := first; c != end; c = e.t.nodes[c].next {
-		e.collect(c)
+func (e *engine) getSurface() *surface {
+	if n := len(e.free); n > 0 {
+		s := e.free[n-1]
+		e.free = e.free[:n-1]
+		s.reset()
+		return s
 	}
-	if len(e.items) == 0 {
-		return nil
-	}
-	e.breakLines(block, w, indent)
-	if len(e.lines) == 0 { // only collapsible white space
-		return nil
-	}
-	if err := e.begin(); err != nil {
-		return err
-	}
-	return e.place(block, x, w)
+	return new(surface)
 }
 
-// collect appends the inline content of a node to e.items. Blocks
-// nested inside inline elements are flattened into the line.
-func (e *engine) collect(id NodeID) {
-	n := &e.t.nodes[id]
-	if n.kind == textNode {
-		e.addText(n.style, e.t.text[n.off:n.off+n.n], n.off)
-		return
-	}
-	if e.t.styles.list[n.style].Display == None {
-		return
-	}
-	for c := n.first; c != NoNode; c = e.t.nodes[c].next {
-		e.collect(c)
-	}
+func (e *engine) putSurface(s *surface) { e.free = append(e.free, s) }
+
+// layoutCell lays out the content of cell id, w points wide with its
+// left edge at x, on a surface of its own, and returns the surface and
+// the content's height.
+func (e *engine) layoutCell(id NodeID, x, w float32) (*surface, float32, error) {
+	s := e.getSurface()
+	saved := e.f
+	e.f = flow{out: s, ch: unbounded, open: saved.open[len(saved.open):]}
+	err := e.children(id, x, w)
+	// Margins inside a cell stay inside it: a cell is a block formatting
+	// context (CSS 2.2 §9.4.1).
+	h := max(e.f.y+e.f.marginPos+e.f.marginNeg, e.f.y)
+	e.f = saved
+	return s, h, err
 }
 
-// isSpace reports document white space (CSS Text 3 §4).
-func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' }
-
-func (e *engine) addText(sid StyleID, b []byte, base uint32) {
-	st := &e.t.styles.list[sid]
-	face := e.t.faces[st.Face]
-	ws := st.WhiteSpace
-	spaceW := face.ascii[' '] * st.Size
-	for i := 0; i < len(b); {
-		c := b[i]
-		if isSpace(c) {
-			if ws.collapses() {
-				// Any run of white space, line feeds included, becomes at
-				// most one space, even across element boundaries.
-				if !e.lastSpace {
-					e.items = append(e.items, item{kind: itSpace, style: sid, w: spaceW, n: 1, collapsible: true})
-					e.lastSpace = true
-				}
-				i++
-				continue
-			}
-			e.lastSpace = false
-			switch {
-			case c == '\n' || c == '\r':
-				e.items = append(e.items, item{kind: itNewline, style: sid})
-				i++
-				if c == '\r' && i < len(b) && b[i] == '\n' {
-					i++
-				}
-			case c == '\t':
-				e.items = append(e.items, item{kind: itTab, style: sid})
-				i++
-			default:
-				j := i
-				for j < len(b) && (b[j] == ' ' || b[j] == '\f') {
-					j++
-				}
-				k := uint32(j - i)
-				e.items = append(e.items, item{kind: itSpace, style: sid, w: float32(k) * spaceW, n: k})
-				i = j
-			}
+// paste copies the part of src between heights from and to onto the
+// current surface, moved down by dy. Rects crossing the part's edges are
+// cut, and lose their border on the cut side.
+func (e *engine) paste(src *surface, from, to, dy float32) {
+	out := e.f.out
+	for i := range src.rects {
+		r := src.rects[i]
+		top, bot := r.Y, r.Y+r.H
+		if bot <= from+epsilon || top >= to-epsilon {
 			continue
 		}
-		e.lastSpace = false
-		start, glue := i, false
-		for i < len(b) && !isSpace(b[i]) {
-			r, sz := rune(b[i]), 1
-			if r >= utf8.RuneSelf {
-				r, sz = utf8.DecodeRune(b[i:])
-			}
-			i += sz
-			// Break opportunities inside a word (Unicode UAX #14): after
-			// a hyphen between letters (not before a digit, as in "-5"
-			// or "1-2"), and after a zero width space.
-			if i < len(b) && !isSpace(b[i]) &&
-				(r == zwsp || (r == '-' && i-sz > start && !isDigit(b[i]))) {
-				e.word(sid, face, st.Size, base+uint32(start), b[start:i], glue)
-				start, glue = i, true
-			}
+		if top < from {
+			top, r.Border.Top = from, 0
 		}
-		e.word(sid, face, st.Size, base+uint32(start), b[start:i], glue)
+		if bot > to {
+			bot, r.Border.Bottom = to, 0
+		}
+		r.Y, r.H = top+dy, bot-top
+		out.rects = append(out.rects, r)
 	}
-}
-
-func isDigit(c byte) bool { return c >= '0' && c <= '9' }
-
-func (e *engine) word(sid StyleID, f *Face, size float32, off uint32, b []byte, glue bool) {
-	e.items = append(e.items, item{kind: itWord, style: sid, off: off, n: uint32(len(b)),
-		w: f.width(b) * size, glue: glue})
-}
-
-// tabEnd returns the position after a tab starting at x: the next tab
-// stop, every 8 spaces of the tab's font (CSS Text 3 §6.2).
-func (e *engine) tabEnd(it *item, x float32) float32 {
-	st := &e.t.styles.list[it.style]
-	stop := 8 * e.t.faces[st.Face].ascii[' '] * st.Size
-	if stop <= 0 {
-		return x
-	}
-	return float32(math.Floor(float64(x/stop)+epsilon)+1) * stop
-}
-
-func (e *engine) step(it *item, x float32) float32 {
-	if it.kind == itTab {
-		return e.tabEnd(it, x)
-	}
-	return x + it.w
-}
-
-// breakLines splits e.items into e.lines of at most w points, breaking
-// at the last opportunity before the overflowing word. A word with no
-// opportunity before it overflows its line rather than being split.
-func (e *engine) breakLines(block StyleID, w, indent float32) {
-	e.lines = e.lines[:0]
-	items := e.items
-	start, bp, words := 0, -1, 0
-	x, lineIndent := indent, indent
-	for i := 0; i < len(items); i++ {
-		it := &items[i]
-		wraps := e.t.styles.list[it.style].WhiteSpace.wraps()
-		switch it.kind {
-		case itNewline:
-			e.closeLine(block, start, i, lineIndent, true, true)
-			start, bp, words, x, lineIndent = i+1, -1, 0, 0, 0
-		case itSpace, itTab:
-			if words == 0 && it.collapsible {
-				continue
-			}
-			if wraps && i > start {
-				bp = i
-			}
-			x = e.step(it, x)
-		case itWord:
-			if it.glue && wraps && i > start {
-				bp = i
-			}
-			if bp > start && x+it.w > w+epsilon {
-				next := bp
-				if items[bp].kind != itWord {
-					next = bp + 1 // the space at the break is dropped
-				}
-				e.closeLine(block, start, bp, lineIndent, false, false)
-				start, bp, lineIndent = next, -1, 0
-				// Re-measure the words carried to the new line. They lie
-				// after the last break opportunity, so there are few.
-				x, words = 0, 0
-				for j := start; j < i; j++ {
-					if items[j].collapsible && words == 0 {
-						continue
-					}
-					x = e.step(&items[j], x)
-					if items[j].kind == itWord {
-						words++
-					}
-				}
-			}
-			x += it.w
-			words++
+	for i := range src.frags {
+		f := src.frags[i]
+		if f.top < from-epsilon || f.top >= to-epsilon {
+			continue
 		}
-	}
-	if start < len(items) {
-		e.closeLine(block, start, len(items), lineIndent, true, false)
-	}
-}
-
-// closeLine records items[start:end] as a line. feed is set when the
-// line ends at a preserved line feed, which keeps even an empty line.
-func (e *engine) closeLine(block StyleID, start, end int, indent float32, last, feed bool) {
-	items := e.items
-	for start < end && items[start].collapsible {
-		start++
-	}
-	for end > start && items[end-1].collapsible {
-		end--
-	}
-	if start == end && !feed {
-		return
-	}
-	ln := line{start: int32(start), end: int32(end), indent: indent, last: last}
-	// The block's own font sets the minimum line height (the strut,
-	// CSS 2.2 §10.8.1); every run on the line can extend it.
-	ln.above, ln.below = e.strut(block)
-	x := indent
-	prev := StyleID(math.MaxUint32)
-	for i := start; i < end; i++ {
-		it := &items[i]
-		x = e.step(it, x)
-		if it.kind == itSpace {
-			ln.spaces += int32(it.n)
-		}
-		if it.style != prev {
-			prev = it.style
-			a, b := e.strut(it.style)
-			ln.above, ln.below = max(ln.above, a), max(ln.below, b)
-		}
-	}
-	ln.width = x - indent
-	e.lines = append(e.lines, ln)
-}
-
-// strut returns the extent above and below the baseline of a line of
-// text in style sid: the font's ascent and descent plus half the
-// leading each (CSS 2.2 §10.8.1).
-func (e *engine) strut(sid StyleID) (above, below float32) {
-	st := &e.t.styles.list[sid]
-	m := &e.t.faces[st.Face].m
-	a, d := m.Ascent*st.Size, -m.Descent*st.Size
-	lh := st.LineHeight * st.Size
-	if st.LineHeight == 0 {
-		lh = (m.Ascent - m.Descent + m.LineGap) * st.Size
-	}
-	half := (lh - a - d) / 2
-	return a + half, d + half
-}
-
-// ---- pagination ----
-
-// place puts e.lines on pages, keeping at least `orphans` lines of the
-// paragraph at the bottom of a page and `widows` lines at the top of the
-// next (CSS Fragmentation 3 §3.3).
-func (e *engine) place(block StyleID, x, w float32) error {
-	st := &e.t.styles.list[block]
-	n := len(e.lines)
-	orphans, widows := st.orphans(), st.widows()
-	if st.BreakInside == BreakAvoid {
-		orphans, widows = n, n
-	}
-	for i := 0; i < n; {
-		fit, h := 0, e.y
-		for j := i; j < n; j++ {
-			h += e.lines[j].above + e.lines[j].below
-			if h > e.ch+epsilon {
-				break
-			}
-			fit++
-		}
-		if fit == n-i {
-			e.emitLines(st, i, n, x, w)
-			return nil
-		}
-		b := fit
-		if n-(i+b) < widows {
-			b = n - i - widows
-		}
-		if b < orphans {
-			b = 0
-		}
-		if b <= 0 && !e.used {
-			// The page is empty and the rules cannot be met: place what
-			// fits, at least one line, so layout always progresses.
-			b = max(fit, 1)
-		}
-		if b > 0 {
-			e.emitLines(st, i, i+b, x, w)
-			i += b
-		}
-		if err := e.newPage(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (e *engine) emitLines(block *Style, from, to int, x0, w float32) {
-	for li := from; li < to; li++ {
-		ln := &e.lines[li]
-		free := w - ln.indent - ln.width
-		var off, ws float32
-		switch block.Align {
-		case AlignEnd:
-			off = free
-		case AlignCenter:
-			off = free / 2
-		case AlignJustify:
-			if !ln.last && ln.spaces > 0 && free > 0 {
-				ws = free / float32(ln.spaces)
-			}
-		}
-		if off < 0 { // an overflowing line starts at the start edge
-			off = 0
-		}
-		baseline := e.spec.Margin.Top + e.y + ln.above
-		x, extra := ln.indent, float32(0)
-		cur := -1
-		for i := ln.start; i < ln.end; i++ {
-			it := &e.items[i]
-			if it.kind == itTab {
-				x = e.tabEnd(it, x)
-				cur = -1 // text after a tab starts a new run at the tab stop
-				continue
-			}
-			if cur < 0 || e.page.Frags[cur].Style != it.style {
-				e.page.Frags = append(e.page.Frags, Fragment{X: x0 + off + x + extra, Y: baseline,
-					Style: it.style, WordSpacing: ws, off: uint32(len(e.page.text))})
-				cur = len(e.page.Frags) - 1
-			}
-			f := &e.page.Frags[cur]
-			adv := it.w
-			if it.kind == itWord {
-				e.page.text = append(e.page.text, e.t.text[it.off:it.off+it.n]...)
-			} else {
-				for k := uint32(0); k < it.n; k++ {
-					e.page.text = append(e.page.text, ' ')
-				}
-				extra += ws * float32(it.n)
-				adv += ws * float32(it.n)
-			}
-			x += it.w
-			f.Width += adv
-			f.n = uint32(len(e.page.text)) - f.off
-		}
-		e.y += ln.above + ln.below
-		e.used = true
+		text := src.text[f.off : f.off+f.n]
+		f.off = uint32(len(out.text))
+		out.text = append(out.text, text...)
+		f.Y += dy
+		f.top += dy
+		out.frags = append(out.frags, f)
 	}
 }

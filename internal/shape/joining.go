@@ -49,15 +49,27 @@ const (
 // after it. Characters that are not right-, left- or dual-joining get
 // None.
 func Forms(text []rune) []Form {
-	types := make([]JoiningType, len(text))
+	return AppendForms(nil, text)
+}
+
+// AppendForms appends the forms of text to forms, as Forms gives them.
+// Text without joining characters costs no allocation beyond forms.
+func AppendForms(forms []Form, text []rune) []Form {
 	any := false
-	for i, r := range text {
-		types[i] = joiningType(r)
-		any = any || types[i] == jR || types[i] == jD || types[i] == jL
+	for _, r := range text {
+		forms = append(forms, None)
+		if t := joiningType(r); t == jR || t == jD || t == jL {
+			any = true
+		}
 	}
-	forms := make([]Form, len(text))
 	if !any {
 		return forms
+	}
+	all := forms
+	forms = forms[len(forms)-len(text):] // the new part, written below
+	types := make([]JoiningType, len(text))
+	for i, r := range text {
+		types[i] = joiningType(r)
 	}
 	neighbour := func(i, step int) JoiningType {
 		for j := i + step; j >= 0 && j < len(text); j += step {
@@ -85,7 +97,7 @@ func Forms(text []rune) []Form {
 			forms[i] = Isol
 		}
 	}
-	return forms
+	return all
 }
 
 // Presentation returns the presentation form of r in form f, if Unicode

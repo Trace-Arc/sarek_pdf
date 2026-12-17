@@ -26,8 +26,11 @@ type node struct {
 	parent, first, last, next NodeID
 	style                     StyleID // a text node has its parent's style
 	off, n                    uint32  // text span in Tree.text
-	depth                     uint16
-	kind                      nodeKind
+	// aux is, for a table, its index in Tree.tables; for a row, the
+	// number of columns its cells span so far.
+	aux   int32
+	depth uint16
+	kind  nodeKind
 }
 
 // Limits bound the size of a Tree, so hostile input cannot exhaust
@@ -71,25 +74,38 @@ type Tree struct {
 	nodes  []node
 	text   []byte
 	styles styleTable
-	faces  []*Face
+	faces  []Face
+	tables []tableInfo
 	lim    Limits
 	err    error
 }
 
+// Column is the width of a table column: Width points, or Width percent
+// of the table's content width if Percent is set. A zero Width sizes the
+// column to its content.
+type Column struct {
+	Width   float32
+	Percent bool
+}
+
+type tableInfo struct {
+	cols []Column
+	body bool // a body row was added: header rows must come first
+}
+
 // NewTree creates a Tree whose root element has the given style. The
 // root is always laid out as a block. faces are the fonts styles refer
-// to by index.
-func NewTree(root Style, faces []*Face, lim Limits) *Tree {
+// to by index; more can be added with AddFace.
+func NewTree(root Style, faces []Face, lim Limits) *Tree {
 	t := &Tree{
-		faces:  append([]*Face(nil), faces...),
 		lim:    lim.withDefaults(),
 		styles: styleTable{index: make(map[Style]StyleID)},
 	}
-	for i, f := range t.faces {
-		if f == nil {
-			t.err = fmt.Errorf("typeset: face %d is nil", i)
-			return t
-		}
+	for _, f := range faces {
+		t.AddFace(f)
+	}
+	if t.err != nil {
+		return t
 	}
 	root.Display = Block
 	if err := root.validate(len(t.faces)); err != nil {
@@ -111,9 +127,32 @@ func (t *Tree) Err() error { return t.err }
 func (t *Tree) Style(id StyleID) Style { return t.styles.list[id] }
 
 // Face returns a face by ID.
-func (t *Tree) Face(id FaceID) *Face { return t.faces[id] }
+func (t *Tree) Face(id FaceID) Face { return t.faces[id] }
 
-// Element appends a child element with style s to parent.
+// AddFace adds a face and returns its ID.
+func (t *Tree) AddFace(f Face) FaceID {
+	switch {
+	case t.err != nil:
+		return 0
+	case f == nil:
+		t.err = fmt.Errorf("typeset: face %d is nil", len(t.faces))
+		return 0
+	case len(t.faces) > math16:
+		t.err = fmt.Errorf("%w: more than %d faces", ErrLimit, math16+1)
+		return 0
+	case !f.Metrics().valid():
+		t.err = fmt.Errorf("typeset: face %d: invalid metrics %+v", len(t.faces), f.Metrics())
+		return 0
+	}
+	t.faces = append(t.faces, f)
+	return FaceID(len(t.faces) - 1)
+}
+
+const math16 = 1<<16 - 1
+
+// Element appends a child element with style s to parent. Tables are
+// added with Table; rows go in tables, cells in rows, and header rows
+// before the other rows of their table.
 func (t *Tree) Element(parent NodeID, s Style) NodeID {
 	if !t.canAdd(parent) {
 		return NoNode
@@ -122,13 +161,91 @@ func (t *Tree) Element(parent NodeID, s Style) NodeID {
 		t.err = err
 		return NoNode
 	}
+	if s.Display == Table {
+		t.err = errors.New("typeset: tables are added with Tree.Table")
+		return NoNode
+	}
+	if err := t.checkPlacement(parent, &s); err != nil {
+		t.err = err
+		return NoNode
+	}
 	return t.add(parent, node{kind: elementNode, style: t.styles.intern(s)})
+}
+
+// Table appends a table with style s and the given columns to parent.
+func (t *Tree) Table(parent NodeID, s Style, cols []Column) NodeID {
+	if !t.canAdd(parent) {
+		return NoNode
+	}
+	s.Display = Table
+	if err := s.validate(len(t.faces)); err != nil {
+		t.err = err
+		return NoNode
+	}
+	if err := t.checkPlacement(parent, &s); err != nil {
+		t.err = err
+		return NoNode
+	}
+	if len(cols) == 0 || len(cols) > 1000 {
+		t.err = fmt.Errorf("typeset: a table needs 1 to 1000 columns, not %d", len(cols))
+		return NoNode
+	}
+	for _, c := range cols {
+		if !finite(c.Width) || c.Width < 0 || (c.Percent && c.Width > 100) {
+			t.err = fmt.Errorf("typeset: invalid column width %+v", c)
+			return NoNode
+		}
+	}
+	t.tables = append(t.tables, tableInfo{cols: append([]Column(nil), cols...)})
+	return t.add(parent, node{kind: elementNode, style: t.styles.intern(s), aux: int32(len(t.tables) - 1)})
+}
+
+// checkPlacement enforces the table structure: tables in block
+// containers, rows in tables, cells in rows, within the column count.
+func (t *Tree) checkPlacement(parent NodeID, s *Style) error {
+	pn := &t.nodes[parent]
+	pd := t.styles.list[pn.style].Display
+	switch s.Display {
+	case Table:
+		if pd != Block && pd != TableCell {
+			return errors.New("typeset: a table must be placed in a block or a cell")
+		}
+	case TableRow, TableHeader:
+		if pd != Table {
+			return errors.New("typeset: a row must be placed in a table")
+		}
+		ti := &t.tables[pn.aux]
+		if s.Display == TableHeader && ti.body {
+			return errors.New("typeset: header rows must come before the other rows of a table")
+		}
+		ti.body = ti.body || s.Display == TableRow
+	case TableCell:
+		if pd != TableRow && pd != TableHeader {
+			return errors.New("typeset: a cell must be placed in a row")
+		}
+		cols := len(t.tables[t.nodes[pn.parent].aux].cols)
+		if int(pn.aux)+s.colSpan() > cols {
+			return fmt.Errorf("typeset: a row's cells span more than its table's %d columns", cols)
+		}
+		pn.aux += int32(s.colSpan())
+	default:
+		switch pd {
+		case Table, TableRow, TableHeader:
+			return errors.New("typeset: only rows go in a table and only cells in a row")
+		}
+	}
+	return nil
 }
 
 // Text appends text to parent. The text takes parent's style. Invalid
 // UTF-8 is replaced with U+FFFD.
 func (t *Tree) Text(parent NodeID, s string) NodeID {
 	if !t.canAdd(parent) || len(s) == 0 {
+		return NoNode
+	}
+	switch t.styles.list[t.nodes[parent].style].Display {
+	case Table, TableRow, TableHeader:
+		t.err = errors.New("typeset: text must be placed in a cell, not in a table or row")
 		return NoNode
 	}
 	if len(t.text)+len(s) > t.lim.MaxText {
@@ -188,3 +305,6 @@ func (t *Tree) display(id NodeID) Display {
 	}
 	return t.styles.list[n.style].Display
 }
+
+// blockLevel reports whether a display value starts a block box.
+func blockLevel(d Display) bool { return d == Block || d == Table }

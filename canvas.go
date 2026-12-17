@@ -42,6 +42,7 @@ type Canvas struct {
 	fontStack []fontState      // pushed by Save
 	fontNames map[*Font]string // resource name of each font used
 	refs      []glyphRef       // every glyph code written, for the CIDs set at Save
+	arena     runArena         // storage for shaping, reused by every FillText
 }
 
 type fontState struct {
@@ -79,6 +80,14 @@ const (
 
 // NewCanvas returns an empty canvas.
 func NewCanvas() *Canvas { return &Canvas{} }
+
+// reset empties the canvas for reuse, keeping its buffers.
+func (c *Canvas) reset() {
+	clear(c.opacity)
+	clear(c.fontNames)
+	*c = Canvas{ops: c.ops[:0], path: c.path[:0], refs: c.refs[:0], opacity: c.opacity,
+		fontNames: c.fontNames, fontStack: c.fontStack[:0], arena: c.arena}
+}
 
 // Err returns the first error, if any.
 func (c *Canvas) Err() error { return c.err }
@@ -579,11 +588,16 @@ func (c *Canvas) MeasureText(s string) float64 {
 // Scripts whose shaping is not implemented yet (Syriac, the Indic scripts,
 // Thai and others) are refused with an error rather than drawn wrongly;
 // so are characters no font has, and control characters.
-func (c *Canvas) FillText(x, y float64, s string) {
-	if !c.ok(x, y) || s == "" {
+func (c *Canvas) FillText(x, y float64, s string) { c.fillText(x, y, s, 0) }
+
+// fillText is FillText with ws points of extra advance after every
+// space, for justified text.
+func (c *Canvas) fillText(x, y float64, s string, ws float64) {
+	if !c.ok(x, y, ws) || s == "" {
 		return
 	}
-	runs, err := layoutText(s, c.font.fonts, c.font.dir)
+	c.arena.reset()
+	runs, err := layoutTextIn(&c.arena, s, c.font.fonts, c.font.dir)
 	if err != nil {
 		c.fail("%v", err)
 		return
@@ -600,6 +614,7 @@ func (c *Canvas) FillText(x, y float64, s string) {
 	const hex = "0123456789ABCDEF"
 	size := c.font.size
 	pen, start, rise := 0.0, 0.0, 0.0 // in 1/1000 em from the start of the line
+	wsEm := ws * 1000 / size
 	for _, r := range runs {
 		c.ops = append(c.ops, '/')
 		c.ops = append(c.ops, c.fontName(r.font)...)
@@ -637,6 +652,9 @@ func (c *Canvas) FillText(x, y float64, s string) {
 			c.refs = append(c.refs, glyphRef{off: len(c.ops), font: r.font, gid: g, text: r.texts[k]})
 			c.ops = append(c.ops, hex[g>>12], hex[g>>8&15], hex[g>>4&15], hex[g&15])
 			pen += r.font.width(g)
+			if wsEm != 0 && r.texts[k] == " " {
+				start += wsEm
+			}
 		}
 		if open {
 			c.ops = append(c.ops, '>')

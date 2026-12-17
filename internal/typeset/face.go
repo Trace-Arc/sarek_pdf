@@ -14,13 +14,31 @@ type Metrics struct {
 	Ascent  float32 // above the baseline, positive
 	Descent float32 // below the baseline, negative
 	LineGap float32 // extra spacing for "normal" line height
-	// Missing is the advance used for characters the font has no glyph for.
-	Missing float32
+	// Space is the advance of U+0020 SPACE.
+	Space float32
 }
 
-// Face is the measuring side of a font: advance widths and vertical
-// metrics. It is immutable after NewFace and safe for concurrent use.
-type Face struct {
+func (m Metrics) valid() bool {
+	ok := func(v float32, lo, hi float32) bool { return finite(v) && v >= lo && v <= hi }
+	return ok(m.Ascent, 0, 10) && ok(m.Descent, -10, 0) && ok(m.LineGap, 0, 10) && ok(m.Space, 0, 100)
+}
+
+// Face measures text set in one font (or one list of fallback fonts).
+// A Face must be safe for concurrent use: one Tree may be laid out by
+// several goroutines at once.
+type Face interface {
+	Metrics() Metrics
+	// Measure returns the advance of text, as a fraction of the font
+	// size, when it is set as one run: shaped, kerned and, if rtl, right
+	// to left. text holds no white space. An error (text the face cannot
+	// set) stops the layout and is returned by Layout.
+	Measure(text []byte, rtl bool) (float32, error)
+}
+
+// SimpleFace is a Face with a fixed advance per character, without
+// kerning or shaping: enough for monospaced or synthetic fonts and for
+// tests.
+type SimpleFace struct {
 	name    string
 	m       Metrics
 	ascii   [128]float32 // direct lookup for the common case
@@ -28,19 +46,22 @@ type Face struct {
 	missing float32
 }
 
-// NewFace builds a Face. advances maps characters to advance widths as
-// fractions of the font size.
-func NewFace(name string, m Metrics, advances map[rune]float32) (*Face, error) {
-	ok := func(v float32, lo, hi float32) bool { return finite(v) && v >= lo && v <= hi }
-	if !ok(m.Ascent, 0, 10) || !ok(m.Descent, -10, 0) || !ok(m.LineGap, 0, 10) || !ok(m.Missing, 0, 100) {
+// NewFace builds a SimpleFace. advances maps characters to advance
+// widths as fractions of the font size; other characters take missing.
+// The space advance in m is taken from advances when it has U+0020.
+func NewFace(name string, m Metrics, missing float32, advances map[rune]float32) (*SimpleFace, error) {
+	if w, ok := advances[' ']; ok {
+		m.Space = w
+	}
+	if !m.valid() || !finite(missing) || missing < 0 || missing > 100 {
 		return nil, fmt.Errorf("typeset: face %q: invalid metrics", name)
 	}
-	f := &Face{name: name, m: m, missing: m.Missing, other: make(map[rune]float32)}
+	f := &SimpleFace{name: name, m: m, missing: missing, other: make(map[rune]float32)}
 	for i := range f.ascii {
-		f.ascii[i] = m.Missing
+		f.ascii[i] = missing
 	}
 	for r, w := range advances {
-		if !ok(w, 0, 100) || r < 0 || r > utf8.MaxRune {
+		if !finite(w) || w < 0 || w > 100 || r < 0 || r > utf8.MaxRune {
 			return nil, fmt.Errorf("typeset: face %q: invalid advance %v for %U", name, w, r)
 		}
 		if r < 128 {
@@ -53,13 +74,13 @@ func NewFace(name string, m Metrics, advances map[rune]float32) (*Face, error) {
 }
 
 // Name returns the face name given to NewFace.
-func (f *Face) Name() string { return f.name }
+func (f *SimpleFace) Name() string { return f.name }
 
 // Metrics returns the face's vertical metrics.
-func (f *Face) Metrics() Metrics { return f.m }
+func (f *SimpleFace) Metrics() Metrics { return f.m }
 
 // Advance returns the advance width of r as a fraction of the font size.
-func (f *Face) Advance(r rune) float32 {
+func (f *SimpleFace) Advance(r rune) float32 {
 	if r >= 0 && r < 128 {
 		return f.ascii[r]
 	}
@@ -72,8 +93,8 @@ func (f *Face) Advance(r rune) float32 {
 	return f.missing
 }
 
-// width returns the advance of UTF-8 text as a fraction of the font size.
-func (f *Face) width(b []byte) float32 {
+// Measure returns the sum of the advances of text.
+func (f *SimpleFace) Measure(b []byte, _ bool) (float32, error) {
 	var w float32
 	for i := 0; i < len(b); {
 		if c := b[i]; c < utf8.RuneSelf {
@@ -85,7 +106,7 @@ func (f *Face) width(b []byte) float32 {
 		w += f.Advance(r)
 		i += n
 	}
-	return w
+	return w, nil
 }
 
 const zwsp = '\u200B' // zero width space: a break opportunity with no width

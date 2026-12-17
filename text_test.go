@@ -46,9 +46,9 @@ func cjkFont(t testing.TB) *Font {
 	return f
 }
 
-// typeset draws each line of text on a fresh copy of a one-page document
+// drawDoc draws each line of text on a fresh copy of a one-page document
 // with the canvas setup given, and returns the saved document.
-func typeset(t *testing.T, draw func(c *Canvas)) *Document {
+func drawDoc(t *testing.T, draw func(c *Canvas)) *Document {
 	t.Helper()
 	e := mustOpen(t, onePage("", "")).Edit()
 	p, _ := e.Page(1)
@@ -63,7 +63,7 @@ func typeset(t *testing.T, draw func(c *Canvas)) *Document {
 func TestFillTextRoundTrip(t *testing.T) {
 	latin := latinFont(t)
 	var width float64
-	out := typeset(t, func(c *Canvas) {
+	out := drawDoc(t, func(c *Canvas) {
 		c.SetFont(20, latin)
 		width = c.MeasureText("Hello Wörld")
 		c.FillText(100, 120, "Hello Wörld")
@@ -85,7 +85,7 @@ func TestFillTextRoundTrip(t *testing.T) {
 func TestFillTextFallbackAndScripts(t *testing.T) {
 	latin, cjk := latinFont(t), cjkFont(t)
 	line := "Price 价格 € Ωμέγα 漢字かなカナ한글 \U0001D11E é"
-	out := typeset(t, func(c *Canvas) {
+	out := drawDoc(t, func(c *Canvas) {
 		c.SetFont(12, latin, cjk)
 		c.FillText(50, 60, line)
 	})

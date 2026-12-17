@@ -649,3 +649,6 @@ func PlainLTR(text []rune, dir Direction) bool {
 func plainRange(r rune) bool {
 	return r < 0x0590 || (r >= 0x2E80 && r < 0xA000) || (r >= 0xAC00 && r < 0xD7A4)
 }
+
+// PlainRune reports whether r is in a range PlainLTR accepts.
+func PlainRune(r rune) bool { return plainRange(r) }
