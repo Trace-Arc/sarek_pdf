@@ -3,6 +3,7 @@ package pdf
 import (
 	"bytes"
 	"compress/zlib"
+	"strconv"
 	"testing"
 )
 
@@ -95,5 +96,19 @@ func TestRepairBrokenXref(t *testing.T) {
 	pages, err := r.Pages()
 	if err != nil || len(pages) != 1 {
 		t.Fatalf("pages = %d, %v", len(pages), err)
+	}
+}
+
+func TestRealsParseExactly(t *testing.T) {
+	for _, s := range []string{"595.32", "841.92", "0.1", "1683.7796", "0.00048828125", "-12.375", "4.", ".5",
+		"123456789012.123456789", "9007199254740993.5", "0.30000000000000004", "1.0000001"} {
+		o, err := NewParser([]byte(s+" "), 0).ParseObject()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, _ := strconv.ParseFloat(s, 64)
+		if got, _ := Num(o); got != want {
+			t.Errorf("%s: got %v, want %v", s, got, want)
+		}
 	}
 }

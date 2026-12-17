@@ -3,6 +3,7 @@ package pdf
 import (
 	"bufio"
 	"fmt"
+	"hash"
 	"io"
 	"sort"
 	"strconv"
@@ -71,11 +72,15 @@ func AppendObject(b []byte, o Object) []byte {
 	return append(b, "null"...)
 }
 
+// appendReal writes f exactly: the shortest decimal that reads back as
+// the same float64, never in exponent form (ISO 32000-2 §7.3.3 has none).
+// Rounding here would move whatever the number positions, such as a page
+// box, by a fraction of a point.
 func appendReal(b []byte, f float64) []byte {
 	if f == float64(int64(f)) && f < 1e15 && f > -1e15 {
 		return strconv.AppendInt(b, int64(f), 10)
 	}
-	return strconv.AppendFloat(b, f, 'f', 4, 64)
+	return strconv.AppendFloat(b, f, 'f', -1, 64)
 }
 
 func appendString(b []byte, s String) []byte {
@@ -143,6 +148,7 @@ type FileWriter struct {
 	offsets map[uint32]int64
 	buf     []byte
 	err     error
+	sum     hash.Hash // optional running hash of the output
 }
 
 // NewFileWriter wraps w. base is the number of bytes already present
@@ -157,6 +163,9 @@ func (fw *FileWriter) Raw(b []byte) {
 		return
 	}
 	n, err := fw.w.Write(b)
+	if fw.sum != nil {
+		fw.sum.Write(b[:n])
+	}
 	fw.off += int64(n)
 	fw.err = err
 }

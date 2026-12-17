@@ -94,7 +94,7 @@ flowchart TB
 
 | Package | Responsibility |
 |---|---|
-| `internal/pdf` | Zero-copy lexer and parser, cross-reference tables and streams, object streams, hybrid files, automatic repair of broken files, stream filters (Flate, LZW, ASCII85, ASCIIHex, RunLength, predictors), standard security handler (RC4, AES-128, AES-256 R5/R6), object writer for incremental updates and page extraction. |
+| `internal/pdf` | Zero-copy lexer and parser (decimals parsed exactly, so a rewrite reproduces them), cross-reference tables and streams, object streams, hybrid files, automatic repair of broken files, stream filters (Flate, LZW, ASCII85, ASCIIHex, RunLength, predictors), standard security handler (RC4, AES-128, AES-256 R5/R6), object writer for incremental updates and page extraction, compact writer (object streams, cross-reference stream) for complete rewrites. |
 | `internal/font` | Simple and composite fonts: standard encodings, `Differences`, ToUnicode and CID CMaps, Unicode recovery from embedded TrueType/OpenType `cmap` tables, glyph widths. |
 | `internal/content` | Executes content streams (text, paths, images, form XObjects, inline images) into positioned glyphs, vector paths and image placements in display coordinates. |
 | `internal/layout` | Turns glyphs into words, lines and paragraphs; recursive XY-cut reading order (any number of columns); headings, lists, alignment; ruled, rule-delimited and borderless tables; formula recognition from glyph geometry (display and inline); super/subscripts; vector drawings; right-to-left reordering; layout of OCR lines. |
@@ -197,7 +197,30 @@ classDiagram
         +Search(ctx, query string, SearchOptions) ([]Match, error)
         +WriteHighlighted(w io.Writer, []Highlight) error
         +ExtractPages(w io.Writer, pages []int) error
+        +Edit() *Editor
         +Close() error
+    }
+    class Editor {
+        +PageCount() int
+        +Page(n int) (*EditPage, error)
+        +AddPage(width, height float64) (*EditPage, error)
+        +RemoveAnnotations(match func(Annotation) bool)
+        +Save(ctx, w io.Writer) error
+    }
+    class EditPage {
+        +Number() int
+        +Size() (width, height float64)
+        +Draw(Overlay) error
+    }
+    class Overlay {
+        +Ops []byte
+        +Fonts map[string]StandardFont
+        +Opacity map[string]Opacity
+    }
+    class Annotation {
+        +Page int
+        +Subtype, Title, Subject string
+        +Name, Contents string
     }
     class Opening {
         <<functions>>
@@ -262,7 +285,19 @@ classDiagram
     Document ..> Highlight : accepts
     Document ..> Heading : returns
     Document ..> ParagraphRef : returns
+    Document ..> Editor : creates
+    Editor ..> EditPage : returns
+    Editor ..> Annotation : offers to match
+    EditPage ..> Overlay : accepts
 ```
+
+`Editor` writes a complete new file and never changes the `Document` or its
+bytes. Only objects the new file still uses are copied, in a deterministic
+order, with numbers written exactly as read. Each `Overlay` is painted as its
+own form XObject in display space (top-left origin, y down, rotation and crop
+box applied), after the page's own content has been enclosed in a measured,
+balanced `q … Q`, so neither can disturb the other. Output uses object streams
+and a cross-reference stream (`internal/pdf.CompactWriter`).
 
 ### 3.2 Result model (`model`)
 

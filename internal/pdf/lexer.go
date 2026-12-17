@@ -429,6 +429,7 @@ func (p *Parser) scanNumber() (Object, bool) {
 	}
 	var ip int64
 	digits := 0
+	ds := p.Pos
 	for p.Pos < len(b) && b[p.Pos] >= '0' && b[p.Pos] <= '9' {
 		if ip < 1<<58 {
 			ip = ip*10 + int64(b[p.Pos]-'0')
@@ -438,12 +439,28 @@ func (p *Parser) scanNumber() (Object, bool) {
 	}
 	if p.Pos < len(b) && b[p.Pos] == '.' {
 		p.Pos++
-		f := float64(ip)
-		scale := 0.1
+		// All digits form one integer m, and the value is m / 10^d. While
+		// m and 10^d are exact in a float64, that one division is
+		// correctly rounded: the nearest float64 to the decimal written,
+		// as strconv.ParseFloat gives. Summing digit * 0.1, 0.01, ...
+		// instead accumulates error (595.32 became 595.3199999999998).
+		m, d, exact := uint64(ip), 0, ip < 1<<53
 		for p.Pos < len(b) && b[p.Pos] >= '0' && b[p.Pos] <= '9' {
-			f += float64(b[p.Pos]-'0') * scale
-			scale /= 10
+			if exact {
+				if m > (1<<53-1)/10 {
+					exact = false
+				} else {
+					m = m*10 + uint64(b[p.Pos]-'0')
+					d++
+				}
+			}
 			p.Pos++
+		}
+		var f float64
+		if exact && d < len(exactPow10) {
+			f = float64(m) / exactPow10[d]
+		} else {
+			f, _ = strconv.ParseFloat(string(b[ds:p.Pos]), 64)
 		}
 		// Skip any trailing garbage like a second '.'.
 		for p.Pos < len(b) && IsRegular(b[p.Pos]) {
@@ -463,6 +480,10 @@ func (p *Parser) scanNumber() (Object, bool) {
 	_ = digits
 	return Integer(ip), true
 }
+
+// exactPow10 holds the powers of ten a float64 represents exactly.
+var exactPow10 = [...]float64{1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+	1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22}
 
 // ExpectKeyword consumes kw or returns an error.
 func (p *Parser) ExpectKeyword(kw string) error {
