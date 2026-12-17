@@ -29,6 +29,9 @@ type Font struct {
 	groups     []group // format 12 groups, sorted, for characters beyond the BMP
 	longLoca   bool
 
+	layoutOnce sync.Once
+	lay        *layout // GSUB, GPOS, GDEF, read on first use
+
 	locaOnce sync.Once
 	loca     []uint32 // glyph offsets, read on first use
 	locaErr  error

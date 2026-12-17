@@ -35,6 +35,9 @@ type Font struct {
 	CapHeight    int  // default 700
 	Weight       int  // default 400
 	OmitFormat12 bool // only a format 4 cmap even for characters beyond the BMP
+	// Tables adds tables, such as GSUB, GPOS and GDEF built with the
+	// helpers of otl.go.
+	Tables map[string][]byte
 }
 
 // Build returns the font file.
@@ -123,6 +126,9 @@ func Build(f Font) []byte {
 		"head": head, "hhea": hhea, "maxp": maxp, "OS/2": os2, "post": post,
 		"hmtx": hmtx, "loca": loca, "glyf": glyf, "cmap": cmap(glyphs, f.OmitFormat12),
 		"name": name(f.Name),
+	}
+	for tag, t := range f.Tables {
+		tables[tag] = t
 	}
 	return assemble(tables)
 }

@@ -7,10 +7,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf16"
 
 	"github.com/Trace-Arc/sarek_pdf/internal/bidi"
+	"github.com/Trace-Arc/sarek_pdf/internal/shape"
 
 	"github.com/Trace-Arc/sarek_pdf/internal/pdf"
 	"github.com/Trace-Arc/sarek_pdf/internal/sfnt"
@@ -69,7 +71,7 @@ var shapingScripts = []struct {
 	name  string
 	table *unicode.RangeTable
 }{
-	{"Arabic", unicode.Arabic}, {"Syriac", unicode.Syriac},
+	{"Syriac", unicode.Syriac},
 	{"Thaana", unicode.Thaana}, {"N'Ko", unicode.Nko}, {"Samaritan", unicode.Samaritan},
 	{"Mandaic", unicode.Mandaic}, {"Adlam", unicode.Adlam}, {"Hanifi Rohingya", unicode.Hanifi_Rohingya},
 	{"Devanagari", unicode.Devanagari}, {"Bengali", unicode.Bengali}, {"Gurmukhi", unicode.Gurmukhi},
@@ -94,69 +96,12 @@ func needsShaping(r rune) string {
 			return s.name
 		}
 	}
-	// Arabic presentation forms, and the supplementary blocks of
-	// right-to-left scripts, many of which join or reorder.
-	if (r >= 0xFB50 && r <= 0xFDFF) || (r >= 0xFE70 && r <= 0xFEFF) || (r >= 0x10800 && r <= 0x10FFF) || (r >= 0x1E800 && r <= 0x1EFFF) {
+	// The supplementary blocks of right-to-left scripts, many of which
+	// join or reorder.
+	if (r >= 0x10800 && r <= 0x10FFF) || (r >= 0x1E800 && r <= 0x1EFFF) {
 		return "right-to-left"
 	}
 	return ""
-}
-
-// glyphRun is text set in one font.
-type glyphRun struct {
-	font   *Font
-	glyphs []uint16
-	texts  []string // the text each glyph stands for
-	width  float64  // in 1/1000 em
-	// shift[i] moves the pen before glyph i, and tail after the last
-	// glyph, in 1/1000 em to the right. They place combining marks; nil
-	// when the run has none.
-	shift []float64
-	tail  float64
-
-	base     int     // index of the last base glyph, -1 if none yet
-	fromBase float64 // pen position relative to that base's origin
-}
-
-// placeMark positions glyph g, a combining mark, centred horizontally
-// over the base glyph before it, and returns the pen to the end of the
-// base, so marks add no width. Fonts design mark outlines for positioning
-// tables that are not applied yet, and differently for different
-// scripts; centring on the outline is right for all of them, and close to
-// what those tables do for the common marks.
-func (run *glyphRun) placeMark(g uint16) bool {
-	if run.base < 0 {
-		return false
-	}
-	f := run.font
-	lo, hi, ok := f.f.GlyphBounds(g)
-	if !ok {
-		return false
-	}
-	baseW := f.width(run.glyphs[run.base])
-	markLo, markW := float64(lo)*f.scale, float64(hi-lo)*f.scale
-	origin := (baseW-markW)/2 - markLo // mark origin, relative to the base origin
-	if run.shift == nil {
-		run.shift = make([]float64, len(run.glyphs))
-	}
-	run.shift = append(run.shift, origin-run.fromBase)
-	run.fromBase = origin + f.width(g)
-	run.glyphs = append(run.glyphs, g)
-	// Before the next glyph, back to the end of the base.
-	run.tail = baseW - run.fromBase
-	return true
-}
-
-// add appends a base (or unpositioned) glyph.
-func (run *glyphRun) add(g uint16) {
-	if run.shift != nil {
-		run.shift = append(run.shift, run.tail)
-	}
-	run.tail = 0
-	run.base = len(run.glyphs)
-	run.glyphs = append(run.glyphs, g)
-	run.fromBase = run.font.width(g)
-	run.width += run.font.width(g)
 }
 
 // TextDirection is the base direction of a line of text.
@@ -164,27 +109,107 @@ type TextDirection uint8
 
 const (
 	// TextAuto takes the direction of the first letter with a strong
-	// direction: right to left for Hebrew, left to right for Latin.
+	// direction: right to left for Arabic or Hebrew, left to right for
+	// Latin.
 	TextAuto TextDirection = iota
 	TextLTR
 	TextRTL
 )
 
-// layoutText returns s as runs in visual order, left to right, each set
-// in the first font of fonts that has its characters.
+// glyphRun is text shaped in one font, in drawing order.
+type glyphRun struct {
+	font   *Font
+	glyphs []uint16
+	texts  []string  // the text each glyph stands for
+	xs, ys []float64 // position of each glyph from the run's start, in 1/1000 em, y up
+	width  float64   // advance of the whole run, in 1/1000 em
+}
+
+// Feature masks: global features apply to every glyph; the Arabic form
+// features to the glyphs that take that form.
+const (
+	maskGlobal = 1 << iota
+	maskIsol
+	maskFina
+	maskInit
+	maskMedi
+)
+
+var (
+	tagArab = sfnt.MakeTag("arab")
+	tagDflt = sfnt.MakeTag("DFLT")
+	// GSUB features in the order they apply: composition and localized
+	// forms; Arabic joining forms; required ligatures; contextual
+	// alternates and standard ligatures.
+	gsubStages = [][]sfnt.Feature{
+		{{Tag: sfnt.MakeTag("ccmp"), Mask: maskGlobal}, {Tag: sfnt.MakeTag("locl"), Mask: maskGlobal}},
+		{{Tag: sfnt.MakeTag("isol"), Mask: maskIsol}, {Tag: sfnt.MakeTag("fina"), Mask: maskFina},
+			{Tag: sfnt.MakeTag("medi"), Mask: maskMedi}, {Tag: sfnt.MakeTag("init"), Mask: maskInit}},
+		{{Tag: sfnt.MakeTag("rlig"), Mask: maskGlobal}},
+		{{Tag: sfnt.MakeTag("calt"), Mask: maskGlobal}, {Tag: sfnt.MakeTag("liga"), Mask: maskGlobal},
+			{Tag: sfnt.MakeTag("clig"), Mask: maskGlobal}, {Tag: sfnt.MakeTag("rclt"), Mask: maskGlobal}},
+	}
+	// GPOS features: kerning, distances, mark attachment.
+	gposFeatures = []sfnt.Feature{{Tag: sfnt.MakeTag("kern"), Mask: maskGlobal},
+		{Tag: sfnt.MakeTag("dist"), Mask: maskGlobal}, {Tag: sfnt.MakeTag("mark"), Mask: maskGlobal},
+		{Tag: sfnt.MakeTag("mkmk"), Mask: maskGlobal}}
+	formMask = [...]uint32{shape.Isol: maskIsol, shape.Fina: maskFina, shape.Init: maskInit, shape.Medi: maskMedi}
+
+	scriptTags = []struct {
+		table *unicode.RangeTable
+		tag   sfnt.Tag
+	}{
+		{unicode.Latin, sfnt.MakeTag("latn")}, {unicode.Arabic, tagArab}, {unicode.Hebrew, sfnt.MakeTag("hebr")},
+		{unicode.Cyrillic, sfnt.MakeTag("cyrl")}, {unicode.Greek, sfnt.MakeTag("grek")},
+		{unicode.Han, sfnt.MakeTag("hani")}, {unicode.Hiragana, sfnt.MakeTag("kana")},
+		{unicode.Katakana, sfnt.MakeTag("kana")}, {unicode.Hangul, sfnt.MakeTag("hang")},
+		{unicode.Armenian, sfnt.MakeTag("armn")}, {unicode.Georgian, sfnt.MakeTag("geor")},
+	}
+)
+
+// scriptOf returns the OpenType script tag of r, or 0 for characters
+// shared by scripts (spaces, digits, punctuation, marks).
+func scriptOf(r rune) sfnt.Tag {
+	if r < 0x80 {
+		if (r|0x20) >= 'a' && (r|0x20) <= 'z' {
+			return scriptTags[0].tag
+		}
+		return 0
+	}
+	if unicode.Is(unicode.Common, r) || unicode.Is(unicode.Inherited, r) {
+		return 0
+	}
+	for _, s := range scriptTags {
+		if unicode.Is(s.table, r) {
+			return s.tag
+		}
+	}
+	return tagDflt
+}
+
+// layoutText shapes s as one line and returns its runs in visual order,
+// left to right.
 //
-// The order comes from the Unicode Bidirectional Algorithm (UAX #9) for
-// a single line with base direction dir. In right-to-left runs, combining
-// marks are kept after their base character (L3), so they are drawn over
-// it, and characters with a mirrored form are mirrored (L4). Formatting
-// characters, which have no appearance, are not drawn. Combining marks
-// stay with the font of their base character when that font has them.
+// Characters are ordered by the Unicode Bidirectional Algorithm (UAX #9)
+// with base direction dir; characters with a mirrored form are mirrored in
+// right-to-left text. Arabic letters take their contextual forms
+// (The Unicode Standard §9.2). Each character is set in the first font of
+// fonts that has it (combining marks stay with their base character's
+// font when it has them), and each run of one font, direction and script
+// is shaped with the font's OpenType tables: glyph substitutions (forms,
+// ligatures) and positioning (kerning, mark attachment). Fonts without
+// Arabic substitution rules use the Arabic presentation forms. Marks the
+// font does not position are centred over their base. Formatting
+// characters, which have no appearance, are not drawn.
 func layoutText(s string, fonts []*Font, dir TextDirection) ([]glyphRun, error) {
 	if len(fonts) == 0 {
 		return nil, errors.New("no font set")
 	}
-	text := make([]rune, 0, len(s))
-	offs := make([]int, 0, len(s)+1) // byte offset of each character in s
+	sc := scratchPool.Get().(*scratch)
+	defer scratchPool.Put(sc)
+	text := sc.text[:0]
+	offs := sc.offs[:0] // byte offset of each character in s
+	defer func() { sc.text, sc.offs = text[:0], offs[:0] }()
 	for i, r := range s {
 		text = append(text, r)
 		offs = append(offs, i)
@@ -198,83 +223,300 @@ func layoutText(s string, fonts []*Font, dir TextDirection) ([]glyphRun, error) 
 			return nil, fmt.Errorf("%s text (%U) needs shaping, which is not supported yet", script, r)
 		}
 	}
-	var levels []uint8
-	var order []int
-	if bidi.PlainLTR(text, bidi.Direction(dir)) {
-		levels, order = make([]uint8, len(text)), make([]int, len(text))
-		for i := range order {
-			order[i] = i
-		}
-	} else {
-		para := bidi.Resolve(text, bidi.Direction(dir))
-		levels, order = para.LineLevels(), para.VisualOrder()
-		keepMarksAfterBase(text, levels, order)
-	}
 
-	var runs []glyphRun
-	var prev *Font
-	for _, i := range order {
-		r := text[i]
+	var levels []uint8
+	var visual []int // visual position of each character
+	if !bidi.PlainLTR(text, bidi.Direction(dir)) {
+		para := bidi.Resolve(text, bidi.Direction(dir))
+		levels = para.LineLevels()
+		visual = make([]int, len(text))
+		for k, i := range para.VisualOrder() {
+			visual[i] = k
+		}
+	}
+	forms := shape.Forms(text)
+
+	// Choose a font for every drawn character.
+	font := grow(sc.font, len(text))
+	defer func() { sc.font = font[:0] }()
+	prev := -1
+	for i, r := range text {
+		font[i] = -1
 		if unicode.Is(unicode.Cf, r) {
 			continue // formatting characters have no appearance
 		}
-		str := s[offs[i]:offs[i+1]] // a substring: no copy
-		if levels[i]%2 == 1 {
-			if m, ok := bidi.Mirror(r); ok {
-				r, str = m, string(m)
-			}
+		if prev >= 0 && unicode.Is(unicode.Mn, r) && fonts[prev].Has(r) {
+			font[i] = prev
+			continue
 		}
-		var font *Font
-		var g uint16
-		if prev != nil && unicode.Is(unicode.Mn, r) {
-			if gg, ok := prev.f.GlyphIndex(r); ok {
-				font, g = prev, gg
-			}
-		}
-		for _, f := range fonts {
-			if font != nil {
+		for k, f := range fonts {
+			if f.Has(r) {
+				font[i] = k
 				break
 			}
-			if gg, ok := f.f.GlyphIndex(r); ok {
-				font, g = f, gg
-			}
 		}
-		if font == nil {
+		if font[i] < 0 {
 			return nil, fmt.Errorf("no font has a glyph for %q (%U)", r, r)
 		}
-		if len(runs) == 0 || runs[len(runs)-1].font != font {
-			runs = append(runs, glyphRun{font: font, base: -1})
+		prev = font[i]
+	}
+
+	// Items: runs of one font, level and script, in logical order. An
+	// item spans text[start:end]; characters without a font inside it
+	// (formatting characters) are left out when it is shaped.
+	type item struct {
+		start, end int
+		font       int
+		level      uint8
+		script     sfnt.Tag
+	}
+	var items []item
+	for i, r := range text {
+		if font[i] < 0 {
+			if n := len(items); n > 0 {
+				items[n-1].end = i + 1
+			}
+			continue
 		}
-		run := &runs[len(runs)-1]
-		if !(unicode.Is(unicode.Mn, r) && run.placeMark(g)) {
-			run.add(g)
+		var lv uint8
+		if levels != nil {
+			lv = levels[i]
 		}
-		run.texts = append(run.texts, str)
-		prev = font
+		scr := scriptOf(r)
+		if n := len(items); n > 0 {
+			it := &items[n-1]
+			if it.font == font[i] && it.level == lv && (scr == 0 || it.script == 0 || scr == it.script) {
+				if it.script == 0 {
+					it.script = scr
+				}
+				it.end = i + 1
+				continue
+			}
+		}
+		items = append(items, item{start: i, end: i + 1, font: font[i], level: lv, script: scr})
+	}
+
+	// Items are contiguous in visual order too; put them in that order.
+	idx := make([]int, len(items))
+	for k := range idx {
+		idx[k] = k
+	}
+	if visual != nil {
+		sort.SliceStable(idx, func(a, b int) bool {
+			return visual[items[idx[a]].start] < visual[items[idx[b]].start]
+		})
+	}
+	runs := make([]glyphRun, 0, len(items))
+	for _, k := range idx {
+		it := items[k]
+		scr := it.script
+		if scr == 0 {
+			scr = tagDflt
+		}
+		runs = append(runs, shapeRun(sc, s, offs, text, forms, font, it.start, it.end, fonts[it.font], it.level%2 == 1, scr))
 	}
 	return runs, nil
 }
 
-// keepMarksAfterBase moves combining marks that the reordering placed
-// before their base character in a right-to-left run back after it
-// (UAX #9 L3), since a mark is drawn over the character before it.
-func keepMarksAfterBase(text []rune, levels []uint8, order []int) {
-	isMark := func(i int) bool { return bidi.ClassOf(text[i]) == bidi.NSM }
-	for k := 0; k < len(order); k++ {
-		if levels[order[k]]%2 == 0 || !isMark(order[k]) {
+// shapeRun shapes text[start:end] (one font, direction and script;
+// characters whose font index is -1 are not drawn) and lays the glyphs
+// out in drawing order.
+func shapeRun(sc *scratch, s string, offs []int, text []rune, forms []shape.Form, fontOf []int, start, end int, font *Font,
+	rtl bool, script sfnt.Tag) glyphRun {
+	f := font.f
+	buf := sc.buf[:0]
+	defer func() { sc.buf = buf[:0] }()
+	var mirrored map[int]string // characters drawn with their mirrored form
+	for i := start; i < end; i++ {
+		if fontOf[i] < 0 {
 			continue
 		}
-		j := k
-		for j < len(order) && levels[order[j]]%2 == 1 && isMark(order[j]) {
-			j++
-		}
-		if j < len(order) && levels[order[j]]%2 == 1 {
-			for a, b := k, j; a < b; a, b = a+1, b-1 {
-				order[a], order[b] = order[b], order[a]
+		r := text[i]
+		if rtl {
+			if m, ok := bidi.Mirror(r); ok && font.Has(m) {
+				if mirrored == nil {
+					mirrored = map[int]string{}
+				}
+				r, mirrored[i] = m, string(m)
 			}
 		}
-		k = j
+		g, _ := f.GlyphIndex(r)
+		mask := uint32(maskGlobal)
+		if forms[i] != shape.None {
+			mask |= formMask[forms[i]]
+		}
+		buf = append(buf, sfnt.Glyph{ID: g, Char: i, Mask: mask, Mark: unicode.Is(unicode.Mn, r)})
 	}
+	if script == tagArab && !f.HasFeatures(false, tagArab, sfnt.MakeTag("init"), sfnt.MakeTag("medi"), sfnt.MakeTag("fina")) {
+		buf = presentationForms(font, text, forms, buf)
+	}
+	buf = f.Substitute(script, 0, gsubStages, buf)
+	pos := f.PositionGlyphsInto(script, 0, gposFeatures, buf, sc.pos)
+	sc.pos = pos[:0]
+	if !f.HasFeatures(true, script, gposFeatures[0].Tag) {
+		f.KernTable(buf, pos) // kerning kept in the older 'kern' table
+	}
+
+	// Marks the font did not position: centred over their base.
+	for i := range buf {
+		if !buf[i].Mark || pos[i].Attach >= 0 {
+			continue
+		}
+		j := i - 1
+		for j >= 0 && buf[j].Mark {
+			j--
+		}
+		lo, hi, ok := f.GlyphBounds(buf[i].ID)
+		if j < 0 || !ok {
+			continue
+		}
+		// Centre the mark's ink on the base's ink, or on its advance when
+		// the base has no outline.
+		centre := pos[j].XAdvance / 2
+		if bl, bh, ok := f.GlyphBounds(buf[j].ID); ok {
+			centre = (bl + bh) / 2
+		}
+		pos[i].Attach = j
+		pos[i].XOffset = centre - (lo+hi)/2
+		pos[i].YOffset = 0
+	}
+
+	// Lay out: bases advance the pen in drawing order (reversed for right
+	// to left); attached glyphs sit relative to the glyph they attach to.
+	n := len(buf)
+	at := func(k int) int { // the k-th glyph in drawing order
+		if rtl {
+			return n - 1 - k
+		}
+		return k
+	}
+	x, y, root := grow(sc.x, n), grow(sc.y, n), grow(sc.root, n)
+	sc.x, sc.y, sc.root = x[:0], y[:0], root[:0]
+	pen := 0
+	for k := 0; k < n; k++ {
+		i := at(k)
+		if pos[i].Attach >= 0 {
+			continue
+		}
+		x[i], y[i], root[i] = float64(pen+pos[i].XOffset), float64(pos[i].YOffset), i
+		pen += pos[i].XAdvance
+	}
+	for i := 0; i < n; i++ { // a mark attaches to an earlier glyph
+		if a := pos[i].Attach; a >= 0 && a < i {
+			x[i], y[i], root[i] = x[a]+float64(pos[i].XOffset), y[a]+float64(pos[i].YOffset), root[a]
+		} else if a >= 0 {
+			pos[i].Attach = -1 // cannot happen in a valid font; draw it in place
+			root[i] = i
+		}
+	}
+
+	run := glyphRun{font: font, width: float64(pen) * font.scale, glyphs: make([]uint16, 0, n),
+		texts: make([]string, 0, n), xs: make([]float64, 0, n), ys: make([]float64, 0, n)}
+	emit := func(i int) {
+		run.glyphs = append(run.glyphs, buf[i].ID)
+		t := s[offs[buf[i].Char]:offs[buf[i].Char+1]] // a substring: no copy
+		if m, ok := mirrored[buf[i].Char]; ok && len(buf[i].More) == 0 {
+			t = m // the glyph shows the mirrored character
+		}
+		for _, c := range buf[i].More {
+			t += s[offs[c]:offs[c+1]]
+		}
+		if rtl && len(buf[i].More) > 0 {
+			// Text extraction puts right-to-left text in reading order by
+			// reversing it, which also reverses the characters of each
+			// glyph: a ligature lists them in drawing order, so the
+			// reversal restores them.
+			t = reverseRunes(t)
+		}
+		run.texts = append(run.texts, t)
+		run.xs = append(run.xs, x[i]*font.scale)
+		run.ys = append(run.ys, y[i]*font.scale)
+	}
+	for k := 0; k < n; k++ {
+		i := at(k)
+		if pos[i].Attach >= 0 {
+			continue
+		}
+		// Every glyph has its own position, so the order in the content
+		// stream only matters to text extraction: marks follow their base
+		// in reading order, which is before it in a right-to-left run.
+		// (A right-to-left run is written so that reversing it gives
+		// reading order: its marks are written in reverse too.)
+		if !rtl {
+			emit(i)
+			for j := 0; j < n; j++ {
+				if pos[j].Attach >= 0 && root[j] == i {
+					emit(j)
+				}
+			}
+			continue
+		}
+		for j := n - 1; j >= 0; j-- {
+			if pos[j].Attach >= 0 && root[j] == i {
+				emit(j)
+			}
+		}
+		emit(i)
+	}
+	return run
+}
+
+func reverseRunes(s string) string {
+	r := []rune(s)
+	for a, b := 0, len(r)-1; a < b; a, b = a+1, b-1 {
+		r[a], r[b] = r[b], r[a]
+	}
+	return string(r)
+}
+
+// scratch is working memory for shaping, reused from line to line.
+type scratch struct {
+	text       []rune
+	offs, font []int
+	buf        []sfnt.Glyph
+	pos        []sfnt.Position
+	x, y       []float64
+	root       []int
+}
+
+var scratchPool = sync.Pool{New: func() any { return new(scratch) }}
+
+// grow returns s with length n, reusing its storage when large enough.
+func grow[T any](s []T, n int) []T {
+	if cap(s) < n {
+		return make([]T, n)
+	}
+	return s[:n]
+}
+
+// presentationForms gives Arabic letters their contextual forms through
+// the Arabic presentation-form characters, for fonts that encode those
+// but have no substitution rules for joining. Lam followed by alef
+// becomes the lam-alef ligature.
+func presentationForms(font *Font, text []rune, forms []shape.Form, buf []sfnt.Glyph) []sfnt.Glyph {
+	out := buf[:0]
+	for k := 0; k < len(buf); k++ {
+		g := buf[k]
+		r := text[g.Char]
+		if r == 0x0644 && k+1 < len(buf) {
+			next := buf[k+1]
+			if lig, ok := shape.LamAlef(text[next.Char], forms[g.Char]); ok {
+				if id, ok := font.f.GlyphIndex(lig); ok {
+					g.ID, g.More = id, append(g.More, next.Char)
+					out = append(out, g)
+					k++
+					continue
+				}
+			}
+		}
+		if pf, ok := shape.Presentation(r, forms[g.Char]); ok {
+			if id, ok := font.f.GlyphIndex(pf); ok {
+				g.ID = id
+			}
+		}
+		out = append(out, g)
+	}
+	return out
 }
 
 // ---- embedding ----
@@ -284,33 +526,100 @@ func keepMarksAfterBase(text []rune, levels []uint8, order []int) {
 type fontUse struct {
 	order []*Font // in order of first use, for reproducible output
 	refs  map[*Font]pdf.Ref
-	text  map[*Font]map[uint16]string
+	pairs map[*Font]map[glyphText]uint16 // character ID of each glyph and text
 }
 
-func (u *fontUse) add(f *Font, glyphs map[uint16]string, alloc func() pdf.Ref) {
+// glyphText is a glyph shown as a given text. The same glyph can stand
+// for different texts (Arabic and Persian yeh share a medial form; a
+// bracket is drawn mirrored in right-to-left text), and a ToUnicode CMap
+// maps codes, not glyphs: each pair gets its own character ID.
+type glyphText struct {
+	gid  uint16
+	text string
+}
+
+func (u *fontUse) add(f *Font, gid uint16, text string, alloc func() pdf.Ref) {
 	if u.refs == nil {
-		u.refs, u.text = map[*Font]pdf.Ref{}, map[*Font]map[uint16]string{}
+		u.refs, u.pairs = map[*Font]pdf.Ref{}, map[*Font]map[glyphText]uint16{}
 	}
 	if _, ok := u.refs[f]; !ok {
 		u.order = append(u.order, f)
 		u.refs[f] = alloc()
-		u.text[f] = map[uint16]string{}
+		u.pairs[f] = map[glyphText]uint16{}
 	}
-	for g, s := range glyphs {
-		if _, ok := u.text[f][g]; !ok {
-			u.text[f][g] = s
+	u.pairs[f][glyphText{gid, text}] = 0
+}
+
+// assign gives each glyph-and-text pair a character ID (CID): the glyph
+// index for the first text of a glyph, in a reproducible order, and
+// numbers past the last glyph for further texts of the same glyph, which
+// the font's CIDToGIDMap sends to that glyph.
+func (u *fontUse) assign() {
+	for _, f := range u.order {
+		pairs := make([]glyphText, 0, len(u.pairs[f]))
+		for p := range u.pairs[f] {
+			pairs = append(pairs, p)
+		}
+		sort.Slice(pairs, func(i, j int) bool {
+			if pairs[i].gid != pairs[j].gid {
+				return pairs[i].gid < pairs[j].gid
+			}
+			return pairs[i].text < pairs[j].text
+		})
+		next := f.f.NumGlyphs()
+		for i, p := range pairs {
+			cid := int(p.gid)
+			if i > 0 && pairs[i-1].gid == p.gid {
+				if next <= 0xFFFF {
+					cid = next
+					next++
+				} else {
+					cid = int(u.pairs[f][pairs[i-1]]) // out of codes: share the mapping
+				}
+			}
+			u.pairs[f][p] = uint16(cid)
 		}
 	}
 }
 
+func (u *fontUse) cid(f *Font, gid uint16, text string) uint16 {
+	return u.pairs[f][glyphText{gid, text}]
+}
+
 // writeFonts embeds every font used: a Type 0 font with Identity-H
-// encoding over a CIDFontType2 whose CIDs are glyph indices (ISO 32000-2
-// §9.7), the subset font program, and a ToUnicode CMap (§9.10.3).
+// encoding over a CIDFontType2 (ISO 32000-2 §9.7), the subset font
+// program, a CIDToGIDMap when character IDs and glyph indices differ, and
+// a ToUnicode CMap (§9.10.3).
 func (u *fontUse) writeFonts(c *copier, cw *pdf.CompactWriter) error {
 	for _, f := range u.order {
-		used := u.text[f]
-		glyphs := make([]uint16, 0, len(used))
-		for g := range used {
+		type entry struct {
+			cid, gid uint16
+			text     string
+		}
+		all := make([]entry, 0, len(u.pairs[f]))
+		for p, cid := range u.pairs[f] {
+			all = append(all, entry{cid, p.gid, p.text})
+		}
+		sort.Slice(all, func(i, j int) bool {
+			if all[i].cid != all[j].cid {
+				return all[i].cid < all[j].cid
+			}
+			return all[i].text < all[j].text
+		})
+		// One entry per character ID (IDs are shared only if a font ran
+		// out of them).
+		entries := all[:0]
+		gidSet := map[uint16]bool{}
+		identity := true
+		for _, e := range all {
+			gidSet[e.gid] = true
+			identity = identity && e.cid == e.gid
+			if n := len(entries); n == 0 || entries[n-1].cid != e.cid {
+				entries = append(entries, e)
+			}
+		}
+		glyphs := make([]uint16, 0, len(gidSet))
+		for g := range gidSet {
 			glyphs = append(glyphs, g)
 		}
 		sort.Slice(glyphs, func(i, j int) bool { return glyphs[i] < glyphs[j] })
@@ -345,27 +654,42 @@ func (u *fontUse) writeFonts(c *copier, cw *pdf.CompactWriter) error {
 			"FontFile2": file,
 		})
 
-		var w pdf.Array // [first [w1 w2 ...] ...] for runs of consecutive glyphs
-		for i := 0; i < len(glyphs); {
+		var w pdf.Array // [first [w1 w2 ...] ...] for runs of consecutive CIDs
+		text := make(map[uint16]string, len(entries))
+		cids := make([]uint16, len(entries))
+		for i := 0; i < len(entries); {
 			j := i
 			var ws pdf.Array
-			for j < len(glyphs) && (j == i || glyphs[j] == glyphs[j-1]+1) {
-				ws = append(ws, pdf.Real(f.width(glyphs[j])))
+			for j < len(entries) && (j == i || entries[j].cid == entries[j-1].cid+1) {
+				ws = append(ws, pdf.Real(f.width(entries[j].gid)))
 				j++
 			}
-			w = append(w, pdf.Integer(glyphs[i]), ws)
+			w = append(w, pdf.Integer(entries[i].cid), ws)
 			i = j
+		}
+		for i, e := range entries {
+			cids[i], text[e.cid] = e.cid, e.text
+		}
+		var toGID pdf.Object = pdf.Name("Identity")
+		if !identity {
+			m := make([]byte, 2*(int(entries[len(entries)-1].cid)+1))
+			for _, e := range entries {
+				m[2*int(e.cid)], m[2*int(e.cid)+1] = byte(e.gid>>8), byte(e.gid)
+			}
+			ref := c.alloc()
+			cw.Write(ref, compressed(pdf.Dict{}, m))
+			toGID = ref
 		}
 		cid := c.alloc()
 		cw.Write(cid, pdf.Dict{
 			"Type": pdf.Name("Font"), "Subtype": pdf.Name("CIDFontType2"), "BaseFont": name,
 			"CIDSystemInfo": pdf.Dict{"Registry": pdf.String("Adobe"), "Ordering": pdf.String("Identity"),
 				"Supplement": pdf.Integer(0)},
-			"FontDescriptor": desc, "W": w, "CIDToGIDMap": pdf.Name("Identity"),
+			"FontDescriptor": desc, "W": w, "CIDToGIDMap": toGID,
 		})
 
 		toUni := c.alloc()
-		cw.Write(toUni, compressed(pdf.Dict{}, toUnicodeCMap(glyphs, used)))
+		cw.Write(toUni, compressed(pdf.Dict{}, toUnicodeCMap(cids, text)))
 		cw.Write(u.refs[f], pdf.Dict{
 			"Type": pdf.Name("Font"), "Subtype": pdf.Name("Type0"), "BaseFont": name,
 			"Encoding": pdf.Name("Identity-H"), "DescendantFonts": pdf.Array{cid}, "ToUnicode": toUni,
@@ -398,7 +722,7 @@ func baseName(f *Font) string {
 	return "Font" + strings.ToUpper(strconv.FormatUint(uint64(sha256.Sum256([]byte(f.f.FamilyName))[0]), 16))
 }
 
-// toUnicodeCMap maps each glyph to the text it stands for.
+// toUnicodeCMap maps each character ID to the text it stands for.
 func toUnicodeCMap(glyphs []uint16, text map[uint16]string) []byte {
 	var b strings.Builder
 	b.WriteString("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n" +

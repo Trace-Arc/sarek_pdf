@@ -112,7 +112,16 @@ type Overlay struct {
 	// Embedded fonts used by text a Canvas drew, by resource name, and
 	// the glyphs each needs.
 	textFonts map[string]*Font
-	glyphs    map[*Font]map[uint16]string
+	refs      []glyphRef
+}
+
+// glyphRef is a glyph code in an overlay's operators: four hex digits at
+// off, standing for glyph gid of font, which shows text.
+type glyphRef struct {
+	off  int
+	font *Font
+	gid  uint16
+	text string
 }
 
 // maxOverlayNesting caps the q operators added to rebalance a page whose
@@ -173,7 +182,7 @@ func (p *EditPage) Draw(o Overlay) error {
 	}
 	// Canvas output is already a private copy, and its embedded fonts are
 	// immutable, so those are shared.
-	c := Overlay{Ops: append([]byte(nil), o.Ops...), textFonts: o.textFonts, glyphs: o.glyphs}
+	c := Overlay{Ops: append([]byte(nil), o.Ops...), textFonts: o.textFonts, refs: o.refs}
 	for name := range o.textFonts {
 		if _, clash := o.Fonts[name]; clash {
 			return fmt.Errorf("sarekpdf: resource name %q used twice", name)
@@ -268,17 +277,12 @@ func (e *Editor) Save(ctx context.Context, w io.Writer, opts ...SaveOption) erro
 	defer func() { e.fonts = nil }()
 	for _, p := range e.pages {
 		for _, o := range p.draws {
-			names := make([]string, 0, len(o.textFonts))
-			for name := range o.textFonts {
-				names = append(names, name)
-			}
-			sort.Strings(names)
-			for _, name := range names {
-				f := o.textFonts[name]
-				e.fonts.add(f, o.glyphs[f], c.alloc)
+			for _, r := range o.refs {
+				e.fonts.add(r.font, r.gid, r.text, c.alloc)
 			}
 		}
 	}
+	e.fonts.assign()
 	for i, p := range e.pages {
 		if i&63 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -581,6 +585,15 @@ func (e *Editor) paintOverlays(c *copier, cw *pdf.CompactWriter, p *EditPage, to
 }
 
 func formXObject(o Overlay, w, h float64, used *fontUse) *pdf.Stream {
+	ops := o.Ops
+	if len(o.refs) > 0 { // glyph indices become the document's character IDs
+		const hex = "0123456789ABCDEF"
+		ops = append([]byte(nil), ops...)
+		for _, r := range o.refs {
+			cid := used.cid(r.font, r.gid, r.text)
+			copy(ops[r.off:], []byte{hex[cid>>12], hex[cid>>8&15], hex[cid>>4&15], hex[cid&15]})
+		}
+	}
 	res := pdf.Dict{}
 	if len(o.Fonts) > 0 || len(o.textFonts) > 0 {
 		fonts := pdf.Dict{}
@@ -606,7 +619,7 @@ func formXObject(o Overlay, w, h float64, used *fontUse) *pdf.Stream {
 	}
 	d := pdf.Dict{"Type": pdf.Name("XObject"), "Subtype": pdf.Name("Form"),
 		"BBox": pdf.Array{pdf.Integer(0), pdf.Integer(0), pdf.Real(w), pdf.Real(h)}, "Resources": res}
-	return compressed(d, o.Ops)
+	return compressed(d, ops)
 }
 
 // stream writes a content stream and returns its reference.

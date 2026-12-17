@@ -100,7 +100,8 @@ flowchart TB
 | `internal/layout` | Turns glyphs into words, lines and paragraphs; recursive XY-cut reading order (any number of columns); headings, lists, alignment; ruled, rule-delimited and borderless tables; formula recognition from glyph geometry (display and inline); super/subscripts; vector drawings; right-to-left reordering; layout of OCR lines. |
 | `internal/typeset` | PDF generation, layout core: a flat tree of styled elements and text is laid out into pages of positioned text runs. Block flow with collapsing margins and padding, white space processing, line breaking at UAX #14 opportunities, alignment and justification, text-indent, tab stops, page breaks with orphans, widows and forced breaks. Streams one page at a time; a warm layout allocates a constant few bytes whatever the document length. Not yet connected to the public API; the HTML/CSS front end and PDF painter come next. |
 | `internal/bidi` | The Unicode Bidirectional Algorithm (UAX #9) for one paragraph on one line: explicit embeddings, overrides and isolates, weak and neutral types, paired brackets, line levels and visual order. Tables generated from the Unicode Character Database (`gen_tables.go`); checked against all 91,707 cases of `BidiCharacterTest.txt` (a sample is in `testdata`). |
-| `internal/sfnt` | TrueType font files for embedding: table directory (single fonts and `.ttc` collections), `cmap` formats 4 and 12, metrics, names, `OS/2` embedding permissions, and subsetting that keeps glyph indices (composite components followed). Bounds-checked and fuzzed. |
+| `internal/shape` | Script rules of shaping: Arabic joining types and forms, Arabic presentation forms and lam-alef ligatures for fonts without substitution rules. Tables generated from the Unicode Character Database (`gen_tables.go`). |
+| `internal/sfnt` | TrueType font files for embedding, and OpenType Layout (GSUB, GPOS, GDEF, the `kern` table) for shaping: table directory (single fonts and `.ttc` collections), `cmap` formats 4 and 12, metrics, names, `OS/2` embedding permissions, and subsetting that keeps glyph indices (composite components followed). Bounds-checked and fuzzed. |
 | `internal/images` | Image export (JPEG pass-through, PNG), CCITT G3/G4 decoder, rasterisation of page images for OCR. |
 | `internal/textnorm` | Deterministic normalisation tables (generated from the Unicode Character Database). |
 | `sarekpdf` (root) | Public API: opening, parallel extraction, page cache, search, headings, outline, highlighting, page extraction, OCR and correction orchestration. |
@@ -380,11 +381,28 @@ used, plus composite components; glyph indices unchanged, unused glyphs
 empty) and a ToUnicode CMap, so text extracts back exactly. Text is put in display order by
 the Unicode Bidirectional Algorithm (`internal/bidi`, UAX #9 for one line: base
 direction automatic or set with `SetTextDirection`, mirrored brackets in
-right-to-left runs, combining marks kept after their base). Combining marks are
-centred over their base glyph using the glyph outlines, with `TJ` adjustments
-that leave the line width unchanged, until positioning tables are applied.
-Scripts that need contextual shaping (Arabic, Syriac, the Indic scripts, Thai
-and others) are refused with an error until shaping is implemented; CFF-outline fonts are reported as unsupported; fonts
+right-to-left runs). Each run of one font, direction and script is shaped in
+logical order: Arabic letters get their joining forms (`internal/shape`, The
+Unicode Standard §9.2), then the font's GSUB features apply in stages (ccmp,
+locl; isol, fina, medi, init; rlig; calt, liga, clig) and its GPOS features
+(kern, dist, mark, mkmk), with the `kern` table when GPOS has no kerning for the
+script (`internal/sfnt`: OpenType Layout, all GSUB lookup types but alternates,
+GPOS single, pair, mark-to-base, mark-to-ligature, mark-to-mark and contextual
+positioning). Fonts without Arabic substitution rules use the Arabic
+presentation forms; marks the font does not position are centred on their
+base. Right-to-left runs are then reversed for drawing; every glyph is placed
+exactly, with `TJ` adjustments and the text rise (`Ts`) for marks above or
+below the baseline. Each distinct pair of glyph and text gets its own character ID
+(the glyph index for the first, IDs past the last glyph for others, sent to
+the glyph by a CIDToGIDMap), so a glyph shared by different characters, such
+as the medial forms of Arabic and Persian yeh or a mirrored bracket, still
+extracts as each of them. Ligatures map to all their characters; in
+right-to-left runs, glyph texts and marks are written so that reversing the
+line, as extraction does, gives reading order. Not yet handled: cursive
+attachment (GPOS type 3, used by Nastaliq fonts); marks attached inside a
+ligature (vowelled "الله") extract after the ligature. Scripts whose shaping
+is not implemented yet (Syriac, the Indic scripts, Thai and others) are
+refused with an error; CFF-outline fonts are reported as unsupported; fonts
 whose licence forbids embedding are refused, and those that forbid subsetting
 are embedded whole.
 

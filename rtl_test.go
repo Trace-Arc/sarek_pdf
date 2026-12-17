@@ -48,16 +48,19 @@ func TestRightToLeftOrder(t *testing.T) {
 		dir     TextDirection
 		visual  string
 	}{
-		{"abc אבג def", TextAuto, "abc גבא def"},                           // Hebrew inside a Latin line
-		{"אבג abc", TextAuto, "abc גבא"},                                   // Latin inside a Hebrew line
-		{"אבג 123 דה", TextAuto, "הד 123 גבא"},                             // numbers keep their order
-		{"(א)", TextAuto, "(א)"},                                           // brackets mirror, so they still enclose
-		{"אבג abc", TextLTR, "גבא abc"},                                    // forced base direction
-		{"abc", TextRTL, "abc"},                                            // a Latin word alone
-		{"אבג [abc] דה", TextAuto, "הד [abc] גבא"},                         // a bracketed Latin phrase in Hebrew
-		{"a\u200Fb\u200E", TextAuto, "ab"},                                 // direction marks are not drawn
-		{"\u05E9\u05B8\u05DC", TextAuto, "\u05DC\u05E9\u05B8"},             // a mark stays after its letter
-		{"\u05E9\u05BC\u05B8\u05DC", TextAuto, "\u05DC\u05E9\u05BC\u05B8"}, // two marks, in order
+		{"abc אבג def", TextAuto, "abc גבא def"},   // Hebrew inside a Latin line
+		{"אבג abc", TextAuto, "abc גבא"},           // Latin inside a Hebrew line
+		{"אבג 123 דה", TextAuto, "הד 123 גבא"},     // numbers keep their order
+		{"(א)", TextAuto, "(א)"},                   // brackets mirror, so they still enclose
+		{"אבג abc", TextLTR, "גבא abc"},            // forced base direction
+		{"abc", TextRTL, "abc"},                    // a Latin word alone
+		{"אבג [abc] דה", TextAuto, "הד [abc] גבא"}, // a bracketed Latin phrase in Hebrew
+		{"a\u200Fb\u200E", TextAuto, "ab"},         // direction marks are not drawn
+		// Right to left, a letter's marks are written before it, last first,
+		// so that reversing the line (as text extraction does) gives the
+		// letter, then its marks in order.
+		{"\u05E9\u05B8\u05DC", TextAuto, "\u05DC\u05B8\u05E9"},
+		{"\u05E9\u05BC\u05B8\u05DC", TextAuto, "\u05DC\u05B8\u05BC\u05E9"},
 	} {
 		if got := visual(t, tc.logical, tc.dir, he); got != tc.visual {
 			t.Errorf("%q (direction %d): drawn as %q, want %q", tc.logical, tc.dir, got, tc.visual)
@@ -74,25 +77,20 @@ func TestMarksCentredOverBase(t *testing.T) {
 	if err != nil || len(runs) != 1 {
 		t.Fatal(err, runs)
 	}
-	r := runs[0] // drawn: lamed, shin, dagesh, qamats
-	if len(r.shift) != 4 {
-		t.Fatalf("shifts %v", r.shift)
+	r := runs[0] // written: lamed, shin's marks (qamats, dagesh), shin
+	if len(r.glyphs) != 4 || r.texts[0] != "\u05DC" || r.texts[3] != "\u05E9" {
+		t.Fatalf("drawn %q", r.texts)
 	}
-	// Shin is 500 wide; a 100-unit mark is centred when its outline
-	// starts 200 after the shin's origin.
-	pen := 500.0 + 500 // after lamed and shin
-	shinOrigin := 500.0
-	for k, box := range []float64{-350, 300} { // dagesh, then qamats
-		pen += r.shift[2+k]
-		if start := pen + box; start != shinOrigin+200 {
-			t.Errorf("mark %d outline starts at %v, want %v", k, start, shinOrigin+200)
+	// Shin's origin is at 500 (after lamed); a 100-unit mark is centred
+	// when its outline starts 200 after it, whichever side of its origin
+	// the font drew it on.
+	for k, lo := range map[int]float64{2: -350, 1: 300} { // dagesh, qamats
+		if start := r.xs[k] + lo; start != 500+200 {
+			t.Errorf("mark %q outline starts at %v, want 700", r.texts[k], start)
 		}
 	}
-	if pen+r.tail != 1000 {
-		t.Errorf("pen ends at %v, want 1000 (marks add no width)", pen+r.tail)
-	}
 	if r.width != 1000 {
-		t.Errorf("run width %v", r.width)
+		t.Errorf("run width %v, want 1000 (marks add no width)", r.width)
 	}
 	c := NewCanvas()
 	c.SetFont(10, he)
@@ -136,7 +134,7 @@ func TestTextDirectionState(t *testing.T) {
 
 func TestStillRefusedScripts(t *testing.T) {
 	he := hebrewFont(t)
-	for _, s := range []string{"مرحبا", "ܫܠܡܐ", "नमस्ते", "สวัสดี", "ﻻ"} {
+	for _, s := range []string{"ܫܠܡܐ", "नमस्ते", "สวัสดี"} {
 		c := NewCanvas()
 		c.SetFont(12, he)
 		c.FillText(0, 10, s)
