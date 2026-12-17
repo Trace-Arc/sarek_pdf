@@ -213,12 +213,18 @@ func (d *Document) ExtractPages(w io.Writer, pages []int) error {
 	return d.rewrite(w, pages, nil)
 }
 
+// copier copies objects reachable from what is written into a new file,
+// renumbering them. Only objects still referenced are copied, so objects
+// the new file no longer uses are left behind. Dictionaries are walked in
+// key order, so the numbering, and the output, is deterministic.
 type copier struct {
 	r       *pdf.Reader
 	mapping map[pdf.Ref]pdf.Ref
 	pages   map[pdf.Ref]pdf.Ref
 	queue   []pdf.Ref
 	next    uint32
+	drop    map[pdf.Ref]bool // objects removed from the output: references become null
+	deflate bool             // compress uncompressed streams
 }
 
 func (c *copier) alloc() pdf.Ref { r := pdf.Ref{Num: c.next}; c.next++; return r }
@@ -229,6 +235,9 @@ func (c *copier) mapRef(old pdf.Ref) pdf.Object {
 	}
 	if nr, ok := c.mapping[old]; ok {
 		return nr
+	}
+	if c.drop[old] {
+		return nil
 	}
 	if dd := c.r.Dict(old); dd != nil {
 		if t := c.r.Name(dd["Type"]); t == "Page" || t == "Pages" || t == "Catalog" {
@@ -253,13 +262,28 @@ func (c *copier) copy(o pdf.Object) pdf.Object {
 		return out
 	case pdf.Dict:
 		out := make(pdf.Dict, len(v))
-		for k, e := range v {
-			out[k] = c.copy(e)
+		for _, k := range sortedKeys(v) {
+			out[k] = c.copy(v[k])
 		}
 		return out
 	case *pdf.Stream:
-		dd := c.copy(v.Dict).(pdf.Dict)
-		return &pdf.Stream{Dict: dd, Raw: v.Raw}
+		// The writer sets /Length itself; copying an indirect length
+		// would leave an unused object behind.
+		dd := make(pdf.Dict, len(v.Dict))
+		for _, k := range sortedKeys(v.Dict) {
+			if k != "Length" {
+				dd[k] = c.copy(v.Dict[k])
+			}
+		}
+		raw := v.Raw
+		// Metadata stays uncompressed so tools that do not read PDF can
+		// still find it (ISO 32000-2 §14.3.2).
+		if c.deflate && dd["Filter"] == nil && len(raw) >= 256 && c.r.Name(dd["Type"]) != "Metadata" {
+			dd["Filter"] = pdf.Name("FlateDecode")
+			delete(dd, "DecodeParms")
+			raw = pdf.Deflate(raw)
+		}
+		return &pdf.Stream{Dict: dd, Raw: raw}
 	}
 	return o
 }
@@ -359,6 +383,7 @@ func (d *Document) rewrite(w io.Writer, pages []int, highlights map[int][]Highli
 	return fw.Flush()
 }
 
+// boxArray writes a page box exactly as read, so the page does not move.
 func boxArray(b [4]float64) pdf.Array {
-	return pdf.Array{num(b[0]), num(b[1]), num(b[2]), num(b[3])}
+	return pdf.Array{pdf.Real(b[0]), pdf.Real(b[1]), pdf.Real(b[2]), pdf.Real(b[3])}
 }

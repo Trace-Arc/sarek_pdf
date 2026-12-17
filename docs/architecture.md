@@ -56,6 +56,7 @@ flowchart TB
         TEXTNORM["textnorm<br/>ligatures · CJK/Arabic<br/>compatibility forms"]
         PDF["pdf<br/>lexer · parser · xref/objstm · repair<br/>filters · RC4/AES · writer"]
         ORT["ort<br/>ONNX Runtime binding<br/>(build tag onnx)"]
+        TYPESET["typeset (generation)<br/>styled tree · line breaking<br/>streaming pagination"]
     end
 
     GOAPP --> ROOT
@@ -93,10 +94,11 @@ flowchart TB
 
 | Package | Responsibility |
 |---|---|
-| `internal/pdf` | Zero-copy lexer and parser, cross-reference tables and streams, object streams, hybrid files, automatic repair of broken files, stream filters (Flate, LZW, ASCII85, ASCIIHex, RunLength, predictors), standard security handler (RC4, AES-128, AES-256 R5/R6), object writer for incremental updates and page extraction. |
+| `internal/pdf` | Zero-copy lexer and parser (decimals parsed exactly, so a rewrite reproduces them), cross-reference tables and streams, object streams, hybrid files, automatic repair of broken files, stream filters (Flate, LZW, ASCII85, ASCIIHex, RunLength, predictors), standard security handler (RC4, AES-128, AES-256 R5/R6), object writer for incremental updates and page extraction, compact writer (object streams, cross-reference stream) for complete rewrites. |
 | `internal/font` | Simple and composite fonts: standard encodings, `Differences`, ToUnicode and CID CMaps, Unicode recovery from embedded TrueType/OpenType `cmap` tables, glyph widths. |
 | `internal/content` | Executes content streams (text, paths, images, form XObjects, inline images) into positioned glyphs, vector paths and image placements in display coordinates. |
 | `internal/layout` | Turns glyphs into words, lines and paragraphs; recursive XY-cut reading order (any number of columns); headings, lists, alignment; ruled, rule-delimited and borderless tables; formula recognition from glyph geometry (display and inline); super/subscripts; vector drawings; right-to-left reordering; layout of OCR lines. |
+| `internal/typeset` | PDF generation, layout core: a flat tree of styled elements and text is laid out into pages of positioned text runs. Block flow with collapsing margins and padding, white space processing, line breaking at UAX #14 opportunities, alignment and justification, text-indent, tab stops, page breaks with orphans, widows and forced breaks. Streams one page at a time; a warm layout allocates a constant few bytes whatever the document length. Not yet connected to the public API; the HTML/CSS front end and PDF painter come next. |
 | `internal/images` | Image export (JPEG pass-through, PNG), CCITT G3/G4 decoder, rasterisation of page images for OCR. |
 | `internal/textnorm` | Deterministic normalisation tables (generated from the Unicode Character Database). |
 | `sarekpdf` (root) | Public API: opening, parallel extraction, page cache, search, headings, outline, highlighting, page extraction, OCR and correction orchestration. |
@@ -195,7 +197,30 @@ classDiagram
         +Search(ctx, query string, SearchOptions) ([]Match, error)
         +WriteHighlighted(w io.Writer, []Highlight) error
         +ExtractPages(w io.Writer, pages []int) error
+        +Edit() *Editor
         +Close() error
+    }
+    class Editor {
+        +PageCount() int
+        +Page(n int) (*EditPage, error)
+        +AddPage(width, height float64) (*EditPage, error)
+        +RemoveAnnotations(match func(Annotation) bool)
+        +Save(ctx, w io.Writer) error
+    }
+    class EditPage {
+        +Number() int
+        +Size() (width, height float64)
+        +Draw(Overlay) error
+    }
+    class Overlay {
+        +Ops []byte
+        +Fonts map[string]StandardFont
+        +Opacity map[string]Opacity
+    }
+    class Annotation {
+        +Page int
+        +Subtype, Title, Subject string
+        +Name, Contents string
     }
     class Opening {
         <<functions>>
@@ -260,7 +285,19 @@ classDiagram
     Document ..> Highlight : accepts
     Document ..> Heading : returns
     Document ..> ParagraphRef : returns
+    Document ..> Editor : creates
+    Editor ..> EditPage : returns
+    Editor ..> Annotation : offers to match
+    EditPage ..> Overlay : accepts
 ```
+
+`Editor` writes a complete new file and never changes the `Document` or its
+bytes. Only objects the new file still uses are copied, in a deterministic
+order, with numbers written exactly as read. Each `Overlay` is painted as its
+own form XObject in display space (top-left origin, y down, rotation and crop
+box applied), after the page's own content has been enclosed in a measured,
+balanced `q … Q`, so neither can disturb the other. Output uses object streams
+and a cross-reference stream (`internal/pdf.CompactWriter`).
 
 ### 3.2 Result model (`model`)
 
