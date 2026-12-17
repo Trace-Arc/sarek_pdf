@@ -211,6 +211,19 @@ classDiagram
         +Number() int
         +Size() (width, height float64)
         +Draw(Overlay) error
+        +DrawCanvas(*Canvas) error
+    }
+    class Canvas {
+        +Save() / Restore()
+        +Transform / Translate / Scale / Rotate
+        +SetStrokeColor / SetFillColor(model.Color)
+        +SetLineWidth / SetLineCap / SetLineJoin / SetMiterLimit / SetDash
+        +SetOpacity(stroke, fill float64)
+        +MoveTo / LineTo / CurveTo / QuadTo / ClosePath
+        +Rect / RoundedRect / Ellipse / Circle / Arc / Polyline / Polygon
+        +Stroke() / Fill(FillRule) / FillStroke(FillRule) / Clip(FillRule)
+        +Overlay() (Overlay, error)
+        +Err() error
     }
     class Overlay {
         +Ops []byte
@@ -289,6 +302,8 @@ classDiagram
     Editor ..> EditPage : returns
     Editor ..> Annotation : offers to match
     EditPage ..> Overlay : accepts
+    EditPage ..> Canvas : accepts
+    Canvas ..> Overlay : produces
 ```
 
 `Editor` writes a complete new file and never changes the `Document` or its
@@ -298,6 +313,13 @@ own form XObject in display space (top-left origin, y down, rotation and crop
 box applied), after the page's own content has been enclosed in a measured,
 balanced `q … Q`, so neither can disturb the other. Output uses object streams
 and a cross-reference stream (`internal/pdf.CompactWriter`).
+
+`Canvas` is the drawing interface over `Overlay`: colours, line styles, dashes,
+opacity, transformations, paths and shapes (rounded rectangles, ellipses, arcs
+as cubic Béziers within 0.03 % of the true circle), filling, stroking and
+clipping, in the same display space. Style applies when a path is painted;
+transformations and `Save`/`Restore` must come between paths. Errors are sticky
+and reported by `Overlay`.
 
 ### 3.2 Result model (`model`)
 

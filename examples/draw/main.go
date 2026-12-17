@@ -1,0 +1,158 @@
+// Command draw shows the drawing API: it draws a set of shapes on top of
+// a page of an existing PDF and writes the result to a new file.
+//
+//	go run ./examples/draw -in input.pdf -out drawn.pdf [-page 1]
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"math"
+	"os"
+
+	sarekpdf "github.com/Trace-Arc/sarek_pdf"
+	"github.com/Trace-Arc/sarek_pdf/model"
+)
+
+func main() {
+	in := flag.String("in", "", "input PDF")
+	out := flag.String("out", "drawn.pdf", "output PDF")
+	page := flag.Int("page", 1, "page to draw on")
+	flag.Parse()
+	if *in == "" {
+		fmt.Fprintln(os.Stderr, "usage: draw -in input.pdf [-out drawn.pdf] [-page 1]")
+		os.Exit(2)
+	}
+	if err := run(*in, *out, *page); err != nil {
+		fmt.Fprintln(os.Stderr, "draw:", err)
+		os.Exit(1)
+	}
+}
+
+func run(in, out string, n int) error {
+	doc, err := sarekpdf.Open(in)
+	if err != nil {
+		return err
+	}
+	defer doc.Close()
+
+	ed := doc.Edit()
+	p, err := ed.Page(n)
+	if err != nil {
+		return err
+	}
+	if err := p.DrawCanvas(showcase()); err != nil {
+		return err
+	}
+
+	f, err := os.Create(out)
+	if err != nil {
+		return err
+	}
+	if err := ed.Save(context.Background(), f); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	w, h := p.Size()
+	fmt.Printf("drew on page %d (%.0f x %.0f pt) of %s, wrote %s\n", n, w, h, in, out)
+	return nil
+}
+
+// showcase draws one of each kind of shape and style, starting 40 points
+// from the top-left corner of the page.
+func showcase() *sarekpdf.Canvas {
+	var (
+		red    = model.Color{R: 220, G: 40, B: 40}
+		blue   = model.Color{R: 30, G: 90, B: 220}
+		green  = model.Color{R: 20, G: 160, B: 80}
+		orange = model.Color{R: 245, G: 150, B: 20}
+		dark   = model.Color{R: 40, G: 40, B: 40}
+	)
+	c := sarekpdf.NewCanvas()
+	c.Translate(40, 40)
+
+	// A filled rectangle with an outline.
+	c.SetFillColor(red)
+	c.SetStrokeColor(dark)
+	c.SetLineWidth(2)
+	c.Rect(0, 0, 100, 60)
+	c.FillStroke(sarekpdf.NonZero)
+
+	// A rounded rectangle, half transparent.
+	c.Save()
+	c.SetOpacity(1, 0.5)
+	c.SetFillColor(blue)
+	c.RoundedRect(60, 30, 120, 70, 14)
+	c.Fill(sarekpdf.NonZero)
+	c.Restore()
+
+	// A circle and an ellipse outline.
+	c.SetStrokeColor(green)
+	c.SetLineWidth(4)
+	c.Circle(240, 40, 35)
+	c.Stroke()
+	c.Ellipse(340, 40, 50, 25)
+	c.Stroke()
+
+	// A dashed line with round caps.
+	c.SetStrokeColor(dark)
+	c.SetLineWidth(3)
+	c.SetLineCap(sarekpdf.RoundCap)
+	c.SetDash([]float64{10, 8}, 0)
+	c.MoveTo(0, 130)
+	c.LineTo(390, 130)
+	c.Stroke()
+	c.SetDash(nil, 0)
+
+	// A pie chart from arcs.
+	slices := []struct {
+		share float64
+		col   model.Color
+	}{{0.45, red}, {0.30, blue}, {0.25, orange}}
+	start := -math.Pi / 2
+	for _, s := range slices {
+		sweep := s.share * 2 * math.Pi
+		c.SetFillColor(s.col)
+		c.MoveTo(60, 220)
+		c.Arc(60, 220, 50, start, sweep)
+		c.ClosePath()
+		c.Fill(sarekpdf.NonZero)
+		start += sweep
+	}
+
+	// A smooth curve and an arrow made of a polyline and a polygon.
+	c.SetStrokeColor(blue)
+	c.SetLineWidth(2.5)
+	c.MoveTo(140, 250)
+	c.CurveTo(180, 160, 240, 300, 290, 200)
+	c.Stroke()
+	c.SetStrokeColor(dark)
+	c.Polyline(model.Point{X: 310, Y: 250}, model.Point{X: 380, Y: 190})
+	c.Stroke()
+	c.SetFillColor(dark)
+	c.Polygon(model.Point{X: 390, Y: 182}, model.Point{X: 366, Y: 188}, model.Point{X: 380, Y: 204})
+	c.Fill(sarekpdf.NonZero)
+
+	// Stripes clipped to a star (the even-odd rule leaves its centre out).
+	c.Save()
+	star := make([]model.Point, 5)
+	for i := range star {
+		a := -math.Pi/2 + float64(i)*4*math.Pi/5
+		star[i] = model.Point{X: 470 + 45*math.Cos(a), Y: 220 + 45*math.Sin(a)}
+	}
+	c.Polygon(star...)
+	c.Clip(sarekpdf.EvenOdd)
+	c.SetStrokeColor(orange)
+	c.SetLineWidth(4)
+	for x := 420.0; x < 530; x += 10 {
+		c.MoveTo(x, 170)
+		c.LineTo(x+20, 270)
+	}
+	c.Stroke()
+	c.Restore()
+	return c
+}
