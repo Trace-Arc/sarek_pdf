@@ -42,6 +42,13 @@ type Rect struct {
 	Border Edges
 }
 
+// PlacedImage is an image placed on a page, in points from the top-left
+// corner. Images are painted after the rects and before the text.
+type PlacedImage struct {
+	X, Y, W, H float32
+	Ref        int // as given to Tree.Image
+}
+
 // Page is one laid-out page. A Page passed to the Layout callback is
 // reused for the next page: the callback must finish with it (or copy
 // what it needs) before returning.
@@ -50,6 +57,7 @@ type Page struct {
 	Width, Height float32
 	Frags         []Fragment
 	Rects         []Rect
+	Images        []PlacedImage
 	text          []byte
 }
 
@@ -106,16 +114,17 @@ const unbounded = 1e9
 // surface is laid-out content: the page, or a table cell laid out on its
 // own. Fragment and Rect coordinates are relative to the surface.
 type surface struct {
-	frags []Fragment
-	rects []Rect
-	text  []byte
+	frags  []Fragment
+	rects  []Rect
+	images []PlacedImage
+	text   []byte
 	// cuts are the heights at which a cell's content may be split
 	// between pages: the ends of its lines and rows.
 	cuts []float32
 }
 
 func (s *surface) reset() {
-	s.frags, s.rects, s.text, s.cuts = s.frags[:0], s.rects[:0], s.text[:0], s.cuts[:0]
+	s.frags, s.rects, s.images, s.text, s.cuts = s.frags[:0], s.rects[:0], s.images[:0], s.text[:0], s.cuts[:0]
 }
 
 // flow is the state of one block formatting context being filled: the
@@ -255,9 +264,12 @@ func (e *engine) block(id NodeID, x, w float32) error {
 	cx := x + b.Left + p.Left
 	cw := max(w-b.Left-p.Left-p.Right-b.Right, 0)
 	var err error
-	if st.Display == Table {
+	switch st.Display {
+	case Table:
 		err = e.table(id, cx, cw)
-	} else {
+	case Replaced:
+		err = e.image(id, st, cx, cw)
+	default:
 		err = e.children(id, cx, cw)
 	}
 	if err != nil {
@@ -378,7 +390,7 @@ func (e *engine) emitPage() error {
 		return err
 	}
 	s := &e.pageS
-	e.page.Frags, e.page.Rects, e.page.text = s.frags, s.rects, s.text
+	e.page.Frags, e.page.Rects, e.page.Images, e.page.text = s.frags, s.rects, s.images, s.text
 	return e.emit(&e.page)
 }
 
@@ -457,6 +469,13 @@ func (e *engine) paste(src *surface, from, to, dy float32) {
 		r.Y, r.H = top+dy, bot-top
 		out.rects = append(out.rects, r)
 	}
+	for _, im := range src.images {
+		if im.Y < from-epsilon || im.Y >= to-epsilon {
+			continue
+		}
+		im.Y += dy
+		out.images = append(out.images, im)
+	}
 	for i := range src.frags {
 		f := src.frags[i]
 		if f.top < from-epsilon || f.top >= to-epsilon {
@@ -469,4 +488,55 @@ func (e *engine) paste(src *surface, from, to, dy float32) {
 		f.top += dy
 		out.frags = append(out.frags, f)
 	}
+}
+
+// minImageWidth is the narrowest an image becomes when a table's
+// columns are sized: narrower columns shrink it, wider ones let it
+// grow to its natural width.
+const minImageWidth = 36
+
+// image places the image of element id, w points wide at most, with its
+// left edge at x. It is shrunk, keeping its proportions, to fit the
+// width and the page's content height, and it moves to the next page
+// rather than being split.
+func (e *engine) image(id NodeID, st *Style, x, w float32) error {
+	info := &e.t.images[e.t.nodes[id].aux]
+	iw, ih := info.w, info.h
+	maxH := e.spec.Height - e.spec.Margin.Top - e.spec.Margin.Bottom
+	if scale := min(1, w/iw, maxH/ih); scale < 1 {
+		iw, ih = iw*scale, ih*scale
+	}
+	if err := e.begin(); err != nil {
+		return err
+	}
+	if e.f.paged && e.f.used && e.f.y+ih > e.f.ch+epsilon {
+		if err := e.newPage(); err != nil {
+			return err
+		}
+	}
+	// Horizontal position: by the text alignment, like a line holding
+	// only the image.
+	free := w - iw
+	var off float32
+	rtl := st.Direction == DirRTL
+	switch st.Align {
+	case AlignCenter:
+		off = free / 2
+	case AlignRight:
+		off = free
+	case AlignEnd:
+		if !rtl {
+			off = free
+		}
+	case AlignStart, AlignJustify:
+		if rtl {
+			off = free
+		}
+	}
+	e.f.out.images = append(e.f.out.images, PlacedImage{X: x + off, Y: e.f.top + e.f.y, W: iw, H: ih, Ref: info.ref})
+	e.advance(ih)
+	if !e.f.paged {
+		e.f.out.cuts = append(e.f.out.cuts, e.f.y)
+	}
+	return nil
 }

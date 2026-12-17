@@ -43,6 +43,8 @@ type Canvas struct {
 	fontNames map[*Font]string // resource name of each font used
 	refs      []glyphRef       // every glyph code written, for the CIDs set at Save
 	arena     runArena         // storage for shaping, reused by every FillText
+	// imageNames is the resource name of each image drawn.
+	imageNames map[*Image]string
 }
 
 type fontState struct {
@@ -85,8 +87,9 @@ func NewCanvas() *Canvas { return &Canvas{} }
 func (c *Canvas) reset() {
 	clear(c.opacity)
 	clear(c.fontNames)
+	clear(c.imageNames)
 	*c = Canvas{ops: c.ops[:0], path: c.path[:0], refs: c.refs[:0], opacity: c.opacity,
-		fontNames: c.fontNames, fontStack: c.fontStack[:0], arena: c.arena}
+		fontNames: c.fontNames, fontStack: c.fontStack[:0], arena: c.arena, imageNames: c.imageNames}
 }
 
 // Err returns the first error, if any.
@@ -702,6 +705,12 @@ func (c *Canvas) Overlay() (Overlay, error) {
 			o.textFonts[name] = f
 		}
 		o.refs = append([]glyphRef(nil), c.refs...)
+	}
+	if len(c.imageNames) > 0 {
+		o.images = make(map[string]*Image, len(c.imageNames))
+		for img, name := range c.imageNames {
+			o.images[name] = img
+		}
 	}
 	if len(c.opacity) > 0 {
 		o.Opacity = make(map[string]Opacity, len(c.opacity))

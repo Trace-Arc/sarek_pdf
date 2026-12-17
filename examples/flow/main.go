@@ -7,8 +7,10 @@
 // -font names TrueType fonts (.ttf or .ttc), comma-separated: the first
 // sets the text and the others are fallbacks for characters it lacks,
 // such as Arabic or Hebrew letters. -bold names a bold font for headings.
+// -images names JPEG or PNG files, comma-separated, shown in a table of
+// photographs with captions.
 //
-//	go run ./examples/flow -font regular.ttf[,fallback.ttf] [-bold bold.ttf] [-out report.pdf] [-append in.pdf] [-rows 40]
+//	go run ./examples/flow -font regular.ttf[,fallback.ttf] [-bold bold.ttf] [-images a.jpg,b.png] [-out report.pdf] [-append in.pdf] [-rows 40]
 package main
 
 import (
@@ -27,6 +29,7 @@ func main() {
 	out := flag.String("out", "report.pdf", "output PDF")
 	appendTo := flag.String("append", "", "existing PDF to append the report to")
 	rows := flag.Int("rows", 40, "rows in the table")
+	imageList := flag.String("images", "", "JPEG or PNG files to show, comma-separated")
 	flag.Parse()
 	fonts, err := loadFonts(*fontList)
 	if err != nil || len(fonts) == 0 {
@@ -42,7 +45,23 @@ func main() {
 		}
 		bold = append(b, fonts[1:]...)
 	}
-	if err := run(*out, *appendTo, report(fonts, bold, *rows), fonts); err != nil {
+	var images []*sarekpdf.Image
+	for _, path := range strings.Split(*imageList, ",") {
+		if path == "" {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		var img *sarekpdf.Image
+		if err == nil {
+			img, err = sarekpdf.LoadImage(data)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "flow:", path+":", err)
+			os.Exit(1)
+		}
+		images = append(images, img)
+	}
+	if err := run(*out, *appendTo, report(fonts, bold, *rows, images), fonts); err != nil {
 		fmt.Fprintln(os.Stderr, "flow:", err)
 		os.Exit(1)
 	}
@@ -67,7 +86,7 @@ func loadFonts(list string) ([]*sarekpdf.Font, error) {
 	return fonts, nil
 }
 
-func report(fonts, bold []*sarekpdf.Font, rows int) *sarekpdf.Flow {
+func report(fonts, bold []*sarekpdf.Font, rows int, images []*sarekpdf.Image) *sarekpdf.Flow {
 	grey, rule := sarekpdf.RGB(0x55, 0x55, 0x55), sarekpdf.RGB(0xBB, 0xBB, 0xBB)
 	f := sarekpdf.NewFlow(sarekpdf.Style{Fonts: fonts, Size: 10, LineHeight: 1.35})
 	root := f.Root()
@@ -90,6 +109,25 @@ func report(fonts, bold []*sarekpdf.Font, rows int) *sarekpdf.Flow {
 			Padding: sarekpdf.Edges{Top: 6, Right: 8, Bottom: 6, Left: 8}, Background: sarekpdf.RGB(0xF3, 0xF6, 0xFA),
 			Border: sarekpdf.Border{Width: sarekpdf.Edges{Right: 3}, Color: *sarekpdf.RGB(0x2F, 0x6F, 0xB3)}})
 		f.Text(ar, "تُكتب الفقرات العربية من اليمين إلى اليسار، وتبقى الأرقام مثل 2026 والكلمات اللاتينية مثل PDF في ترتيبها الصحيح.")
+	}
+
+	if len(images) > 0 {
+		h := f.Block(root, sarekpdf.Style{Fonts: bold, Size: 13, Margin: sarekpdf.Edges{Top: 6, Bottom: 6}})
+		f.Text(h, "Photographs")
+		pics := f.Table(root, sarekpdf.Style{CellSpacing: 6, Margin: sarekpdf.Edges{Bottom: 8}},
+			sarekpdf.Percent(50), sarekpdf.Percent(50))
+		var row sarekpdf.Node
+		for i, img := range images {
+			if i%2 == 0 {
+				row = f.Row(pics, sarekpdf.Style{})
+			}
+			c := f.Cell(row, sarekpdf.Style{Background: sarekpdf.RGB(0xF3, 0xF6, 0xFA),
+				Padding: sarekpdf.Edges{Top: 6, Right: 6, Bottom: 6, Left: 6}})
+			w, h := img.Size()
+			f.Image(c, img, sarekpdf.Style{Align: sarekpdf.AlignCenter}, 0, 160) // 160pt tall, or less to fit
+			cap := f.Block(c, sarekpdf.Style{Size: 8, Color: grey, Align: sarekpdf.AlignCenter, Margin: sarekpdf.Edges{Top: 4}})
+			f.Text(cap, fmt.Sprintf("Photograph %d (%d×%d pixels)", i+1, w, h))
+		}
 	}
 
 	h2 := f.Block(root, sarekpdf.Style{Fonts: bold, Size: 13, Margin: sarekpdf.Edges{Top: 6, Bottom: 6}})

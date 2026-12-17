@@ -56,7 +56,9 @@ flowchart TB
         TEXTNORM["textnorm<br/>ligatures · CJK/Arabic<br/>compatibility forms"]
         PDF["pdf<br/>lexer · parser · xref/objstm · repair<br/>filters · RC4/AES · writer"]
         ORT["ort<br/>ONNX Runtime binding<br/>(build tag onnx)"]
-        TYPESET["typeset (generation)<br/>styled tree · line breaking · bidi<br/>tables · streaming pagination"]
+        TYPESET["typeset (generation)<br/>styled tree · line breaking · bidi<br/>tables · images · streaming pagination"]
+        IMGENC["imgenc (generation)<br/>JPEG pass-through · PNG predictors<br/>soft masks · Exif orientation"]
+        SFNT["sfnt · shape · bidi (generation)<br/>TrueType subsetting · OpenType Layout<br/>Arabic joining · UAX #9"]
     end
 
     GOAPP --> ROOT
@@ -89,6 +91,10 @@ flowchart TB
     CONTENT --> PDF
     FONT --> PDF
     IMAGES --> PDF
+    ROOT --> TYPESET
+    ROOT --> IMGENC
+    ROOT --> SFNT
+    IMGENC --> PDF
     MATHOCR --> ORT
 ```
 
@@ -100,6 +106,7 @@ flowchart TB
 | `internal/layout` | Turns glyphs into words, lines and paragraphs; recursive XY-cut reading order (any number of columns); headings, lists, alignment; ruled, rule-delimited and borderless tables; formula recognition from glyph geometry (display and inline); super/subscripts; vector drawings; right-to-left reordering; layout of OCR lines. |
 | `internal/typeset` | PDF generation, layout core: a flat tree of styled elements, text and tables is laid out into pages of positioned text runs and boxes. Block flow with collapsing margins, padding, borders and backgrounds (split boxes lose their border at the break), white space processing, line breaking at UAX #14 opportunities, paragraph direction and line reordering by the Unicode Bidirectional Algorithm (UAX #9), alignment and justification, text-indent, tab stops, page breaks with orphans, widows and forced breaks. Tables in the separated borders model: columns in points, percent or sized by content, column spans, right-to-left column order, vertical alignment, rows that move to the next page or split between lines when taller than a page, header rows repeated on every page. Text is measured through a `Face` interface (shaped widths, cached per word). Streams one page at a time; a warm layout allocates a constant few bytes whatever the document length. |
 | `internal/bidi` | The Unicode Bidirectional Algorithm (UAX #9) for one paragraph on one line: explicit embeddings, overrides and isolates, weak and neutral types, paired brackets, line levels and visual order. Tables generated from the Unicode Character Database (`gen_tables.go`); checked against all 91,707 cases of `BidiCharacterTest.txt` (a sample is in `testdata`). |
+| `internal/imgenc` | Raster images for embedding: JPEG files kept as they are (DCTDecode; frame header, Adobe colour transform and Exif orientation read; metadata segments dropped), PNG files whose samples PDF takes directly kept compressed (FlateDecode with PNG predictors, indexed colour, colour-key transparency), others decoded to 8-bit gray or RGB with a soft mask for transparency. Bounded sizes; fuzzed. |
 | `internal/shape` | Script rules of shaping: Arabic joining types and forms, Arabic presentation forms and lam-alef ligatures for fonts without substitution rules. Tables generated from the Unicode Character Database (`gen_tables.go`). |
 | `internal/sfnt` | TrueType font files for embedding, and OpenType Layout (GSUB, GPOS, GDEF, the `kern` table) for shaping: table directory (single fonts and `.ttc` collections), `cmap` formats 4 and 12, metrics, names, `OS/2` embedding permissions, and subsetting that keeps glyph indices (composite components followed). Bounds-checked and fuzzed. |
 | `internal/images` | Image export (JPEG pass-through, PNG), CCITT G3/G4 decoder, rasterisation of page images for OCR. |
@@ -253,6 +260,7 @@ classDiagram
         +SetFont(size float64, fonts ...*Font)
         +SetTextDirection(TextDirection)
         +FillText(x, y float64, s string)
+        +DrawImage(*Image, x, y, w, h float64)
         +MeasureText(s string) float64
         +Overlay() (Overlay, error)
         +Err() error
@@ -264,6 +272,7 @@ classDiagram
         +Span(parent Node, Style) Node
         +Text(parent Node, s string)
         +Table(parent Node, Style, ...ColumnWidth) Node
+        +Image(parent Node, *Image, Style, w, h float64) Node
         +Row / HeaderRow(table Node, Style) Node
         +Cell(row Node, Style) Node
         +Err() error
@@ -292,6 +301,12 @@ classDiagram
     class Generation {
         <<functions>>
         +WriteFlow(ctx, w io.Writer, *Flow, PageLayout, ...SaveOption) (int, error)
+    }
+    class Image {
+        <<immutable>>
+        +LoadImage(data) (*Image, error)
+        +NewImage(image.Image) (*Image, error)
+        +Size() (width, height int)
     }
     class Font {
         <<immutable>>
@@ -388,6 +403,8 @@ classDiagram
     Generation ..> PageLayout
     Flow ..> Style
     Flow ..> Font : uses
+    Flow ..> Image : places
+    Canvas ..> Image : draws
     PageLayout ..> Canvas : Decorate
 ```
 
@@ -463,12 +480,25 @@ widens the spaces through `TJ` adjustments), then `PageLayout.Decorate`
 draws headers, footers or page numbers. Character IDs are given as glyphs
 first appear, so a page's content stream is final when written; the fonts
 follow the last page. Memory is bounded by one page plus the fonts' glyph
-sets. `Editor.AddFlow` lays out the same way onto pages appended to an
+sets. Images are blocks of their own (in a block or a cell), shrunk to
+fit their container's width and the page's height with their
+proportions kept, and moved to the next page rather than split.
+`Editor.AddFlow` lays out the same way onto pages appended to an
 edited document. Every word given to a flow extracts back from the output
 (tested), and output is deterministic. Generating dense A4 pages of
 justified text takes about 0.6 ms and 115 allocations a page; a test
-enforces the allocation budget. Not yet supported: images, links and
-underlines in flows, hyphenation, and rows spanning rows.
+enforces the allocation budget. Not yet supported: images within lines
+of text, links and underlines in flows, hyphenation, and cells spanning
+rows.
+
+Images: an `Image` is loaded once (`LoadImage` for JPEG and PNG files,
+`NewImage` for decoded pixels) and embedded once per document however
+often it is drawn; image XObjects are written in a reproducible order.
+`Canvas.DrawImage` maps the image's unit square onto a rectangle in
+display space through a matrix that also applies the Exif orientation, so
+photographs stored sideways appear upright. JPEG data is embedded without
+recompression and without its metadata (Exif, which may hold a location,
+comments, colour profiles); `Size` reports the displayed size.
 
 `WithEncryption` saves with AES-256 (standard security handler, revision 6):
 a random file key, unlocked by the user and the owner password (a random owner

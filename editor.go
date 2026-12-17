@@ -31,6 +31,7 @@ type Editor struct {
 	pages  []*EditPage
 	remove func(Annotation) bool
 	fonts  *fontUse // during Save: the embedded fonts and their glyphs
+	images *imageUse
 }
 
 // EditPage is one page of the edited document.
@@ -113,6 +114,7 @@ type Overlay struct {
 	// the glyphs each needs.
 	textFonts map[string]*Font
 	refs      []glyphRef
+	images    map[string]*Image
 }
 
 // glyphRef is a glyph code in an overlay's operators: four hex digits at
@@ -180,9 +182,9 @@ func (p *EditPage) Draw(o Overlay) error {
 	if len(o.Ops) == 0 {
 		return errors.New("sarekpdf: empty overlay")
 	}
-	// Canvas output is already a private copy, and its embedded fonts are
-	// immutable, so those are shared.
-	c := Overlay{Ops: append([]byte(nil), o.Ops...), textFonts: o.textFonts, refs: o.refs}
+	// Canvas output is already a private copy, and its embedded fonts and
+	// images immutable, so those are shared.
+	c := Overlay{Ops: append([]byte(nil), o.Ops...), textFonts: o.textFonts, refs: o.refs, images: o.images}
 	for name := range o.textFonts {
 		if _, clash := o.Fonts[name]; clash {
 			return fmt.Errorf("sarekpdf: resource name %q used twice", name)
@@ -273,8 +275,8 @@ func (e *Editor) Save(ctx context.Context, w io.Writer, opts ...SaveOption) erro
 		}
 	}
 	// Every embedded font is written once, with the glyphs of all pages.
-	e.fonts = &fontUse{}
-	defer func() { e.fonts = nil }()
+	e.fonts, e.images = &fontUse{}, &imageUse{}
+	defer func() { e.fonts, e.images = nil, nil }()
 	for _, p := range e.pages {
 		for _, o := range p.draws {
 			for _, r := range o.refs {
@@ -573,7 +575,11 @@ func (e *Editor) paintOverlays(c *copier, cw *pdf.CompactWriter, p *EditPage, to
 			}
 		}
 		ref := c.alloc()
-		cw.Write(ref, formXObject(o, p.w, p.h, e.fonts))
+		xobjects := pdf.Dict{}
+		for _, name := range sortedImageNames(o.images) { // in order: object numbers are reproducible
+			xobjects[pdf.Name(name)] = e.images.ref(o.images[name], c, cw)
+		}
+		cw.Write(ref, formXObject(o, p.w, p.h, e.fonts, xobjects))
 		xo[name] = ref
 		ops = append(ops, "q "...)
 		ops = append(ops, cm...)
@@ -584,7 +590,7 @@ func (e *Editor) paintOverlays(c *copier, cw *pdf.CompactWriter, p *EditPage, to
 	return ops
 }
 
-func formXObject(o Overlay, w, h float64, used *fontUse) *pdf.Stream {
+func formXObject(o Overlay, w, h float64, used *fontUse, xobjects pdf.Dict) *pdf.Stream {
 	ops := o.Ops
 	if len(o.refs) > 0 { // glyph indices become the document's character IDs
 		const hex = "0123456789ABCDEF"
@@ -616,6 +622,9 @@ func formXObject(o Overlay, w, h float64, used *fontUse) *pdf.Stream {
 				"CA": pdf.Real(op.Stroke), "ca": pdf.Real(op.Fill)}
 		}
 		res["ExtGState"] = gs
+	}
+	if len(xobjects) > 0 {
+		res["XObject"] = xobjects
 	}
 	d := pdf.Dict{"Type": pdf.Name("XObject"), "Subtype": pdf.Name("Form"),
 		"BBox": pdf.Array{pdf.Integer(0), pdf.Integer(0), pdf.Real(w), pdf.Real(h)}, "Resources": res}
