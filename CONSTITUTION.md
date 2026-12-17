@@ -12,7 +12,8 @@ recorded in the *Amendment log* at the end of this file.
 
 sarek_pdf is a high-performance, scalable, maintainable **Go** library for
 extracting content from PDF files (PDF 1.5, 1.6, 1.7 and later, including
-PDF 2.0 where feasible). It is intended for commercial use and is licensed under the MIT
+PDF 2.0 where feasible) and for **generating PDF files** from structured
+content (HTML and CSS). It is intended for commercial use and is licensed under the MIT
 License (Article 2.6).
 
 ## Article 2 — Licensing (strict)
@@ -30,6 +31,12 @@ License (Article 2.6).
 4. No code, tables or data files may be copied from other PDF libraries
    (pdf.js, MuPDF, Poppler, PDFium, pdfminer, pdfcpu, unipdf, etc.).
    Everything is implemented from the ISO 32000 specification.
+7. Document generation (layout, typesetting, HTML and CSS processing) is
+   implemented from the public specifications only: the WHATWG HTML
+   standard, the W3C CSS specifications and the Unicode standards. No
+   code, tables, data files or translated algorithms may be taken from
+   other layout engines, browsers, document converters or typesetting
+   systems. Designs are our own and are made for Go.
 5. Optional external runtimes (e.g. an LLM engine) must be **MIT or
    Apache-2.0**, must be **opt-in** (build tag or runtime configuration),
    and must never be required to build or use the core library.
@@ -54,6 +61,12 @@ License (Article 2.6).
 4. Where information cannot be recovered reliably (e.g. fonts without a
    Unicode mapping), the library leaves it empty or marks it, rather
    than guessing.
+5. Generated PDFs reproduce the input text exactly. Every generated text
+   run carries a Unicode mapping, so that extracting a generated PDF with
+   this library returns the input text; this round trip is part of the
+   test suite.
+6. Generation never drops content silently. Input that cannot be laid
+   out or rendered is reported to the caller as a diagnostic.
 
 ## Article 4 — Performance and concurrency
 
@@ -66,6 +79,13 @@ License (Article 2.6).
 5. All long operations accept a `context.Context` and honour cancellation.
 6. Hostile input must not cause panics, unbounded memory or infinite
    loops (depth limits, size limits, cycle detection).
+7. Generation streams: pages are written as soon as they are laid out,
+   so memory is bounded by the largest page, not by the document length.
+   Generated output is deterministic (the same input produces the same
+   bytes).
+8. Performance is measured, not assumed: generation hot paths carry
+   benchmarks and allocation budgets that fail the test suite when
+   exceeded.
 
 ## Article 5 — Functional scope
 
@@ -94,6 +114,15 @@ The library must support:
 - Export to **DOCX** and **XML**.
 - Encrypted documents (standard security handler, RC4 / AES-128 /
   AES-256) when the password is known.
+- **Editing** into a new file (the source is never modified): removing
+  annotations, drawing on existing pages, appending pages. A rewrite
+  reproduces everything it does not change exactly, down to the rendered
+  pixel.
+- **PDF generation** from HTML and CSS: paged layout of text, inline
+  styles, tables and images with embedded, subset fonts; page size and
+  margins, page breaks, orphans and widows. Supported HTML and CSS
+  features are listed in the documentation; anything outside them is
+  reported (Article 3.6).
 
 ## Article 6 — Interoperability
 
@@ -129,3 +158,4 @@ stable C ABI (`c-shared` build) with thin language bindings.
 | 2026-11-16 | 1, 2.6  | License changed to the standard, unmodified MIT License | Project owner |
 | 2026-11-16 | 5       | Markdown export, cross-page tables, formula recognition | Project owner |
 | 2026-11-16 | 5       | Formula recognition in scanned images (opt-in engine, OCR-marked) | Project owner |
+| 2026-12-17 | 1, 2.7, 3.5–3.6, 4.7–4.8, 5 | PDF generation from HTML and CSS, and editing into a new file: specification-only implementation, round-trip accuracy, streaming and measured performance | Project owner |
