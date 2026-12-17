@@ -76,6 +76,15 @@ func (cw *CompactWriter) Write(ref Ref, o Object) {
 		cw.fw.WriteObject(Ref{Num: ref.Num}, s)
 		return
 	}
+	// In an encrypted file the document catalog stays out of object
+	// streams: a PDF 1.7 file declares AES-256 in the catalog (its
+	// Extensions), and strict readers (Adobe's, Apple's) read that before
+	// they can decrypt anything, an encrypted object stream included.
+	if d, ok := o.(Dict); ok && cw.enc != nil && d["Type"] == Name("Catalog") {
+		cw.set(ref.Num, xrefOut{typ: 1, field: uint64(cw.fw.Offset())})
+		cw.fw.WriteObject(ref, cw.enc.Object(o))
+		return
+	}
 	// Objects inside an object stream are not encrypted one by one: the
 	// object stream is encrypted as a whole (ISO 32000-2 §7.6.2).
 	if cw.stmN == 0 {
