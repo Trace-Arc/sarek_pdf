@@ -135,6 +135,12 @@ type layout struct {
 	digests  map[digestKey][]uint64 // per lookup: the glyphs it can start on
 	plans    map[planKey][]planned
 	features map[featureKey]bool
+	would    map[wouldKey]bool
+}
+
+type wouldKey struct {
+	script, feature Tag
+	a, b            uint16
 }
 
 type digestKey struct {
@@ -145,7 +151,8 @@ type digestKey struct {
 func (f *Font) otl() *layout {
 	f.layoutOnce.Do(func() {
 		l := &layout{gsub: tbl(f.tables["GSUB"]), gpos: tbl(f.tables["GPOS"]), gdef: tbl(f.tables["GDEF"]),
-			digests: map[digestKey][]uint64{}, plans: map[planKey][]planned{}, features: map[featureKey]bool{}}
+			digests: map[digestKey][]uint64{}, plans: map[planKey][]planned{}, features: map[featureKey]bool{},
+			would: map[wouldKey]bool{}}
 		if l.gdef != nil {
 			l.glyphClass = l.gdef.at(l.gdef.u16(4))
 			l.markAttachClass = l.gdef.at(l.gdef.u16(10))
@@ -265,6 +272,53 @@ func (l *layout) hasFeature(gpos bool, script, tag Tag) bool {
 	list := t.at(t.u16(6))
 	for _, fi := range langSysFeatures(t, script, 0) {
 		if Tag(list.u32(6*fi+2)) == tag {
+			return true
+		}
+	}
+	return false
+}
+
+// WouldSubstitute reports whether the GSUB lookups of feature, for
+// script, change the glyph pair a, b on its own, with no context: whether
+// the pair has the form the feature makes (a consonant's half form or
+// below-base form, say). Answers are cached.
+func (f *Font) WouldSubstitute(script, feature Tag, a, b uint16) bool {
+	l := f.otl()
+	if l.gsub == nil {
+		return false
+	}
+	key := wouldKey{script, feature, a, b}
+	l.mu.Lock()
+	v, ok := l.would[key]
+	l.mu.Unlock()
+	if ok {
+		return v
+	}
+	buf := f.Substitute(script, 0, [][]Feature{{{Tag: feature, Mask: 1}}},
+		[]Glyph{{ID: a, Char: 0, Mask: 1}, {ID: b, Char: 1, Mask: 1}})
+	v = len(buf) != 2 || buf[0].Subst || buf[1].Subst
+	l.mu.Lock()
+	if len(l.would) < 1<<16 {
+		l.would[key] = v
+	}
+	l.mu.Unlock()
+	return v
+}
+
+// HasScript reports whether the font's GSUB (or GPOS) table has a
+// script table for tag.
+func (f *Font) HasScript(gpos bool, tag Tag) bool {
+	l := f.otl()
+	t := l.gsub
+	if gpos {
+		t = l.gpos
+	}
+	if t == nil {
+		return false
+	}
+	scripts := t.at(t.u16(4))
+	for i, n := 0, scripts.u16(0); i < n; i++ {
+		if Tag(scripts.u32(2+6*i)) == tag {
 			return true
 		}
 	}
@@ -392,11 +446,13 @@ func (l *layout) digestLocked(gpos bool, index int, lk lookup) []uint64 {
 func inDigest(d []uint64, g uint16) bool { return d[g>>6]&(1<<(g&63)) != 0 }
 
 // glyphClass returns the GDEF class of g, or fallback when GDEF has none.
+//
+// A font with a glyph class table decides alone: a glyph it does not list
+// has no class, and no lookup flag skips it (OpenType GDEF). The Unicode
+// category (Glyph.Mark) classifies glyphs only in fonts without one.
 func (l *layout) classOf(g Glyph) int {
 	if l.glyphClass != nil {
-		if c := l.glyphClass.class(g.ID); c != 0 {
-			return c
-		}
+		return l.glyphClass.class(g.ID)
 	}
 	if g.Mark {
 		return classMark
@@ -453,18 +509,34 @@ func (l *layout) prev(lk *lookup, buf []Glyph, i int) int {
 // (which receives the k-th value index and the glyph), skipping glyphs lk
 // ignores. It returns the positions of the matched glyphs, starting with
 // i itself, or nil.
+//
+// Most attempts fail, so the glyphs are tested before the positions are
+// stored: a failed match allocates nothing.
 func (l *layout) match(lk *lookup, buf []Glyph, i, n int, test func(k int, g uint16) bool) []int {
+	if !l.matches(lk, buf, i, n, test) {
+		return nil
+	}
 	pos := make([]int, 1, n+1)
 	pos[0] = i
 	j := i
 	for k := 0; k < n; k++ {
 		j = l.next(lk, buf, j)
-		if j < 0 || !test(k, buf[j].ID) {
-			return nil
-		}
 		pos = append(pos, j)
 	}
 	return pos
+}
+
+// matches reports whether the n glyphs after position i (skipping those
+// lk ignores) pass test.
+func (l *layout) matches(lk *lookup, buf []Glyph, i, n int, test func(k int, g uint16) bool) bool {
+	j := i
+	for k := 0; k < n; k++ {
+		j = l.next(lk, buf, j)
+		if j < 0 || !test(k, buf[j].ID) {
+			return false
+		}
+	}
+	return true
 }
 
 // matchBack matches the glyphs before position i, nearest first.
@@ -560,9 +632,9 @@ func (l *layout) context(lk *lookup, s tbl, chained bool, buf []Glyph, i int) ([
 		if !l.matchBack(lk, buf, i, nb, func(k int, g uint16) bool { return s.at(s.u16(4+2*k)).coverage(g) >= 0 }) {
 			return nil, nil
 		}
-		if l.match(lk, buf, pos[len(pos)-1], na, func(k int, g uint16) bool {
+		if !l.matches(lk, buf, pos[len(pos)-1], na, func(k int, g uint16) bool {
 			return s.at(s.u16(8+2*nb+2*ni+2*k)).coverage(g) >= 0
-		}) == nil {
+		}) {
 			return nil, nil
 		}
 		return pos, readSeqLookups(s, 10+2*nb+2*ni+2*na, m)
@@ -599,9 +671,9 @@ func (l *layout) rule(lk *lookup, r tbl, chained bool, buf []Glyph, i int,
 	if !l.matchBack(lk, buf, i, nb, func(k int, g uint16) bool { return test(back, r.u16(2+2*k), g) }) {
 		return nil, nil
 	}
-	if l.match(lk, buf, pos[len(pos)-1], na, func(k int, g uint16) bool {
+	if !l.matches(lk, buf, pos[len(pos)-1], na, func(k int, g uint16) bool {
 		return test(ahead, r.u16(6+2*nb+2*(ni-1)+2*k), g)
-	}) == nil {
+	}) {
 		return nil, nil
 	}
 	return pos, readSeqLookups(r, 8+2*nb+2*(ni-1)+2*na, m)

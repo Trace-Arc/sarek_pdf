@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"unicode/utf16"
 
 	"github.com/Trace-Arc/sarek_pdf/model"
 )
@@ -586,11 +587,14 @@ func (c *Canvas) MeasureText(s string) float64 {
 // Characters are put in display order by the Unicode Bidirectional
 // Algorithm, so right-to-left text such as Arabic and Hebrew, and numbers
 // or Latin words inside it, read correctly; see SetTextDirection. Text is
-// shaped with each font's OpenType tables: Arabic letters join, ligatures
-// form, pairs are kerned and marks are placed by the font's anchors.
-// Scripts whose shaping is not implemented yet (Syriac, the Indic scripts,
-// Thai and others) are refused with an error rather than drawn wrongly;
-// so are characters no font has, and control characters.
+// shaped with each font's OpenType tables: Arabic letters join; the Indic
+// scripts (Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu,
+// Kannada, Malayalam) form their conjuncts, half forms and rephs, with
+// vowel signs drawn in their places; ligatures form, pairs are kerned and
+// marks are placed by the font's anchors (Thai and Lao too). Scripts whose
+// shaping is not implemented yet (Syriac, Sinhala, Tibetan, Myanmar, Khmer
+// and others) are refused with an error rather than drawn wrongly; so are
+// characters no font has, and control characters.
 func (c *Canvas) FillText(x, y float64, s string) { c.fillText(x, y, s, 0) }
 
 // fillText is FillText with ws points of extra advance after every
@@ -625,7 +629,21 @@ func (c *Canvas) fillText(x, y float64, s string, ws float64) {
 		c.ops = appendNums(c.ops, size)
 		c.ops = append(c.ops, " Tf\n["...)
 		open := false
+		span := 0 // the next ActualText span of the run
 		for k, g := range r.glyphs {
+			if span < len(r.spans) && r.spans[span].from == k {
+				// A reordered syllable: its text for readers, as marked
+				// content around its glyphs (ISO 32000-2 §14.9.4).
+				if open {
+					c.ops = append(c.ops, '>')
+					open = false
+				}
+				c.ops = append(c.ops, "] TJ\n/Span <</ActualText <FEFF"...)
+				for _, u := range utf16.Encode([]rune(r.spans[span].text)) {
+					c.ops = append(c.ops, hex[u>>12], hex[u>>8&15], hex[u>>4&15], hex[u&15])
+				}
+				c.ops = append(c.ops, ">>> BDC\n["...)
+			}
 			if y := r.ys[k]; y != rise {
 				if open {
 					c.ops = append(c.ops, '>')
@@ -657,6 +675,14 @@ func (c *Canvas) fillText(x, y float64, s string, ws float64) {
 			pen += r.font.width(g)
 			if wsEm != 0 && r.texts[k] == " " {
 				start += wsEm
+			}
+			if span < len(r.spans) && r.spans[span].to == k+1 {
+				if open {
+					c.ops = append(c.ops, '>')
+					open = false
+				}
+				c.ops = append(c.ops, "] TJ\nEMC\n["...)
+				span++
 			}
 		}
 		if open {

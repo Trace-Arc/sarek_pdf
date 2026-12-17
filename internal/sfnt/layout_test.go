@@ -69,6 +69,17 @@ func TestLigatureSkipsMarks(t *testing.T) {
 	if out[1].ligID != out[0].ligID || out[1].ligComp != 1 {
 		t.Errorf("mark belongs to ligature %d component %d", out[1].ligID, out[1].ligComp)
 	}
+	// A glyph the font's class table does not list has no class, even for
+	// a character Unicode calls a mark: the lookup does not skip it, so it
+	// keeps lam and alef apart.
+	buf = []Glyph{
+		{ID: tf.GLam, Char: 0, Mask: mGlobal | mInit},
+		{ID: tf.GA, Char: 1, Mask: mGlobal, Mark: true},
+		{ID: tf.GAlef, Char: 2, Mask: mGlobal | mFina},
+	}
+	if got := ids(f.Substitute(arab, 0, stages, buf)); reflect.DeepEqual(got, []uint16{tf.GLamAlef, tf.GA}) {
+		t.Errorf("an unclassified glyph was skipped as a mark: %v", got)
+	}
 	// Medial lam takes the final ligature.
 	buf = []Glyph{{ID: tf.GBeh, Mask: mGlobal | mInit}, {ID: tf.GLam, Mask: mGlobal | mMedi}, {ID: tf.GAlef, Mask: mGlobal | mFina}}
 	if got := ids(f.Substitute(arab, 0, stages, buf)); !reflect.DeepEqual(got, []uint16{tf.GBehInit, tf.GLamAlefFina}) {

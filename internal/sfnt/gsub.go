@@ -12,6 +12,12 @@ type Glyph struct {
 	// Mark is set for combining marks; it classifies the glyph when the
 	// font's GDEF table does not.
 	Mark bool
+	// Subst is set when a substitution has replaced the glyph, alone or
+	// as a component of a ligature.
+	Subst bool
+	// Aux is the shaper's data about the glyph, kept by substitutions (a
+	// ligature keeps its first component's).
+	Aux uint32
 	// Part marks a further glyph of a multiple substitution: it draws part
 	// of the character the first glyph of the sequence stands for (the
 	// dots of an Arabic letter drawn apart, say), and stands for no text
@@ -75,9 +81,9 @@ func (l *layout) substAt(lk *lookup, buf []Glyph, i int, lig *int, depth int) ([
 				continue
 			}
 			if s.u16(0) == 1 {
-				buf[i].ID = uint16(int(g) + s.i16(4))
+				buf[i].ID, buf[i].Subst = uint16(int(g)+s.i16(4)), true
 			} else if ci < s.u16(4) {
-				buf[i].ID = uint16(s.u16(6 + 2*ci))
+				buf[i].ID, buf[i].Subst = uint16(s.u16(6+2*ci)), true
 			} else {
 				continue
 			}
@@ -95,7 +101,7 @@ func (l *layout) substAt(lk *lookup, buf []Glyph, i int, lig *int, depth int) ([
 			out := make([]Glyph, n)
 			for k := range out {
 				out[k] = buf[i]
-				out[k].ID = uint16(seq.u16(2 + 2*k))
+				out[k].ID, out[k].Subst = uint16(seq.u16(2+2*k)), true
 				if k > 0 {
 					out[k].More = nil // the characters stay with the first glyph
 					out[k].Part = true
@@ -159,7 +165,7 @@ func (l *layout) substAt(lk *lookup, buf []Glyph, i int, lig *int, depth int) ([
 func (l *layout) ligate(buf []Glyph, pos []int, id uint16, lig *int) []Glyph {
 	*lig++
 	first := &buf[pos[0]]
-	first.ID = id
+	first.ID, first.Subst = id, true
 	first.ligID = *lig
 	for k := 1; k < len(pos); k++ {
 		c := buf[pos[k]]
@@ -191,12 +197,12 @@ func (l *layout) reverseChain(lk *lookup, buf []Glyph, i int) {
 		if !l.matchBack(lk, buf, i, nb, func(k int, g uint16) bool { return s.at(s.u16(6+2*k)).coverage(g) >= 0 }) {
 			continue
 		}
-		if l.match(lk, buf, i, na, func(k int, g uint16) bool { return s.at(s.u16(8+2*nb+2*k)).coverage(g) >= 0 }) == nil {
+		if !l.matches(lk, buf, i, na, func(k int, g uint16) bool { return s.at(s.u16(8+2*nb+2*k)).coverage(g) >= 0 }) {
 			continue
 		}
 		gc := s.u16(8 + 2*nb + 2*na)
 		if ci < gc {
-			buf[i].ID = uint16(s.u16(10 + 2*nb + 2*na + 2*ci))
+			buf[i].ID, buf[i].Subst = uint16(s.u16(10+2*nb+2*na+2*ci)), true
 		}
 		return
 	}

@@ -561,7 +561,7 @@ func (e *engine) paragraphRange(indent float32) (lo, hi float32) {
 				lo = max(lo, piece)
 				piece = 0
 			}
-			if e.t.styles.list[it.style].BreakWords && wraps {
+			if e.breaksAnywhere(it) {
 				// A word that may break anywhere sets no narrowest width.
 				lo = max(lo, piece)
 				piece = 0

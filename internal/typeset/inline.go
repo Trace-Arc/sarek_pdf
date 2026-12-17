@@ -150,9 +150,12 @@ func (e *engine) addText(sid StyleID, b []byte, base uint32) {
 			i += sz
 			// Break opportunities inside a word (Unicode UAX #14): after
 			// a hyphen between letters (not before a digit, as in "-5"
-			// or "1-2"), and after a zero width space.
+			// or "1-2"), after a zero width space, and in Thai and Lao,
+			// which write no spaces between words, before a leading vowel
+			// (it always starts a syllable).
 			if i < len(b) && !isSpace(b[i]) &&
-				(r == zwsp || (r == '-' && i-sz > start && !isDigit(b[i]))) {
+				(r == zwsp || (r == '-' && i-sz > start && !isDigit(b[i])) ||
+					(isSEAsian(r) && leadingVowel(b[i:]))) {
 				e.items = append(e.items, item{kind: itWord, style: sid, off: base + uint32(start),
 					n: uint32(i - start), glue: glue})
 				start, glue = i, true
@@ -164,6 +167,48 @@ func (e *engine) addText(sid StyleID, b []byte, base uint32) {
 }
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+// isSEAsian reports Thai and Lao letters: scripts written without spaces
+// between words.
+func isSEAsian(r rune) bool { return r >= 0x0E01 && r <= 0x0EFF }
+
+// leadingVowel reports whether b starts with a Thai or Lao vowel written
+// before its consonant.
+func leadingVowel(b []byte) bool {
+	r, _ := utf8.DecodeRune(b)
+	return (r >= 0x0E40 && r <= 0x0E44) || (r >= 0x0EC0 && r <= 0x0EC4)
+}
+
+// attaches reports characters a line never starts with: marks, variation
+// selectors, joiners, and the Thai and Lao vowels written after their
+// consonant.
+func attaches(r rune) bool {
+	return unicode.In(r, unicode.Mn, unicode.Me) || (r >= 0xFE00 && r <= 0xFE0F) || r == 0x200D ||
+		r == 0x0E30 || r == 0x0E32 || r == 0x0E33 || r == 0x0E45 ||
+		r == 0x0EB0 || r == 0x0EB2 || r == 0x0EB3
+}
+
+// breaksAnywhere reports a word that may break between characters when
+// it is too long for a line: by its style, or because it is Thai or Lao,
+// whose words are not separated.
+func (e *engine) breaksAnywhere(it *item) bool {
+	st := &e.t.styles.list[it.style]
+	if !st.WhiteSpace.wraps() {
+		return false
+	}
+	if st.BreakWords {
+		return true
+	}
+	b := e.t.text[it.off : it.off+it.n]
+	for i := 0; i < len(b); {
+		r, sz := utf8.DecodeRune(b[i:])
+		if isSEAsian(r) {
+			return true
+		}
+		i += sz
+	}
+	return false
+}
 
 // resolveLevels runs the Unicode Bidirectional Algorithm (UAX #9) over
 // the paragraph when it has right-to-left text or a right-to-left base
@@ -378,8 +423,7 @@ func (e *engine) breakLongWords(w float32) {
 	long := false
 	for i := range e.items {
 		it := &e.items[i]
-		if it.kind == itWord && it.w > w+epsilon && e.t.styles.list[it.style].BreakWords &&
-			e.t.styles.list[it.style].WhiteSpace.wraps() {
+		if it.kind == itWord && it.w > w+epsilon && e.breaksAnywhere(it) {
 			long = true
 			break
 		}
@@ -391,26 +435,29 @@ func (e *engine) breakLongWords(w float32) {
 	out := e.split[:0]
 	for _, it := range e.items {
 		st := &e.t.styles.list[it.style]
-		if it.kind != itWord || it.w <= w+epsilon || !st.BreakWords || !st.WhiteSpace.wraps() {
+		if it.kind != itWord || it.w <= w+epsilon || !e.breaksAnywhere(&it) {
 			out = append(out, it)
 			continue
 		}
 		b := text[it.off : it.off+it.n]
 		rtl := it.level&1 == 1
 		face, size := e.t.faces[st.Face], st.Size
-		start := 0 // where the current piece starts
+		start, ok := 0, 0 // where the current piece starts; the last place it may end
 		for i := 0; i < len(b); {
 			r, sz := utf8.DecodeRune(b[i:])
-			// Never break before a mark, a variation selector or a joiner:
-			// they belong to the character before them.
-			if i > start && !unicode.In(r, unicode.Mn, unicode.Me) && !(r >= 0xFE00 && r <= 0xFE0F) && r != 0x200D {
+			// Never break before a character that attaches to the one
+			// before it.
+			if i > start && !attaches(r) {
+				ok = i
+			}
+			if ok > start {
 				if pw, err := face.Measure(b[start:i+sz], rtl); err == nil && pw*size > w+epsilon {
 					piece := it
-					piece.off, piece.n = it.off+uint32(start), uint32(i-start)
-					piece.w = e.measureWord(it.style, b[start:i], rtl)
+					piece.off, piece.n = it.off+uint32(start), uint32(ok-start)
+					piece.w = e.measureWord(it.style, b[start:ok], rtl)
 					piece.glue = it.glue || start > 0
 					out = append(out, piece)
-					start = i
+					start = ok
 				}
 			}
 			i += sz

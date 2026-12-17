@@ -134,7 +134,7 @@ func TestTextDirectionState(t *testing.T) {
 
 func TestStillRefusedScripts(t *testing.T) {
 	he := hebrewFont(t)
-	for _, s := range []string{"ܫܠܡܐ", "नमस्ते", "สวัสดี"} {
+	for _, s := range []string{"ܫܠܡܐ", "ආයුබෝවන්", "សួស្តី"} {
 		c := NewCanvas()
 		c.SetFont(12, he)
 		c.FillText(0, 10, s)

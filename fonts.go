@@ -74,10 +74,7 @@ var shapingScripts = []struct {
 	{"Syriac", unicode.Syriac},
 	{"Thaana", unicode.Thaana}, {"N'Ko", unicode.Nko}, {"Samaritan", unicode.Samaritan},
 	{"Mandaic", unicode.Mandaic}, {"Adlam", unicode.Adlam}, {"Hanifi Rohingya", unicode.Hanifi_Rohingya},
-	{"Devanagari", unicode.Devanagari}, {"Bengali", unicode.Bengali}, {"Gurmukhi", unicode.Gurmukhi},
-	{"Gujarati", unicode.Gujarati}, {"Oriya", unicode.Oriya}, {"Tamil", unicode.Tamil},
-	{"Telugu", unicode.Telugu}, {"Kannada", unicode.Kannada}, {"Malayalam", unicode.Malayalam},
-	{"Sinhala", unicode.Sinhala}, {"Thai", unicode.Thai}, {"Lao", unicode.Lao}, {"Tibetan", unicode.Tibetan},
+	{"Sinhala", unicode.Sinhala}, {"Tibetan", unicode.Tibetan},
 	{"Myanmar", unicode.Myanmar}, {"Khmer", unicode.Khmer}, {"Mongolian", unicode.Mongolian},
 	{"Balinese", unicode.Balinese}, {"Javanese", unicode.Javanese}, {"Sundanese", unicode.Sundanese},
 	{"Tai Tham", unicode.Tai_Tham}, {"Chakma", unicode.Chakma}, {"Kharoshthi", unicode.Kharoshthi},
@@ -123,6 +120,15 @@ type glyphRun struct {
 	texts  []string  // the text each glyph stands for
 	xs, ys []float64 // position of each glyph from the run's start, in 1/1000 em, y up
 	width  float64   // advance of the whole run, in 1/1000 em
+	// spans are glyphs drawn for a text other than theirs read in order
+	// (a reordered syllable): readers should take the span's text.
+	spans []textSpan
+}
+
+// textSpan is glyphs from..to-1 of a run, which together show text.
+type textSpan struct {
+	from, to int
+	text     string
 }
 
 // Feature masks: global features apply to every glyph; the Arabic form
@@ -164,6 +170,10 @@ var (
 		{unicode.Han, sfnt.MakeTag("hani")}, {unicode.Hiragana, sfnt.MakeTag("kana")},
 		{unicode.Katakana, sfnt.MakeTag("kana")}, {unicode.Hangul, sfnt.MakeTag("hang")},
 		{unicode.Armenian, sfnt.MakeTag("armn")}, {unicode.Georgian, sfnt.MakeTag("geor")},
+		{unicode.Devanagari, tagDeva}, {unicode.Bengali, tagBeng}, {unicode.Gurmukhi, tagGuru},
+		{unicode.Gujarati, tagGujr}, {unicode.Oriya, tagOrya}, {unicode.Tamil, tagTaml},
+		{unicode.Telugu, tagTelu}, {unicode.Kannada, tagKnda}, {unicode.Malayalam, tagMlym},
+		{unicode.Thai, tagThai}, {unicode.Lao, tagLao},
 	}
 )
 
@@ -356,7 +366,14 @@ func shapeRun(sc *scratch, a *runArena, s string, offs []int, text []rune, forms
 	buf := sc.buf[:0]
 	defer func() { sc.buf = buf[:0] }()
 	var mirrored map[int]string // characters drawn with their mirrored form
-	for i := start; i < end; i++ {
+	indic := indicScripts[script]
+	posScript, positioning := script, gposFeatures
+	complex := indic != nil || script == tagThai || script == tagLao
+	if indic != nil {
+		buf, posScript = shapeIndic(font, indic, text, start, end, fontOf, buf)
+		positioning = indicPositioning
+	}
+	for i := start; i < end && indic == nil; i++ {
 		if fontOf[i] < 0 {
 			continue
 		}
@@ -374,20 +391,33 @@ func shapeRun(sc *scratch, a *runArena, s string, offs []int, text []rune, forms
 		if forms[i] != shape.None {
 			mask |= formMask[forms[i]]
 		}
-		buf = append(buf, sfnt.Glyph{ID: g, Char: i, Mask: mask, Mark: unicode.Is(unicode.Mn, r)})
+		if (r == 0x0E33 || r == 0x0EB3) && (script == tagThai || script == tagLao) {
+			if b, ok := splitAm(font, buf, text, r, i); ok {
+				buf = b
+				continue
+			}
+		}
+		buf = append(buf, sfnt.Glyph{ID: g, Char: i, Mask: mask, Mark: isMark(r)})
 	}
 	if script == tagArab && !f.HasFeatures(false, tagArab, sfnt.MakeTag("init"), sfnt.MakeTag("medi"), sfnt.MakeTag("fina")) {
 		buf = presentationForms(font, text, forms, buf)
 	}
-	buf = f.Substitute(script, 0, gsubStages, buf)
-	pos := f.PositionGlyphsInto(script, 0, gposFeatures, buf, sc.pos)
+	if indic == nil {
+		buf = f.Substitute(script, 0, gsubStages, buf)
+	}
+	pos := f.PositionGlyphsInto(posScript, 0, positioning, buf, sc.pos)
 	sc.pos = pos[:0]
-	if !f.HasFeatures(true, script, gposFeatures[0].Tag) {
+	if !f.HasFeatures(true, posScript, positioning[0].Tag) {
 		f.KernTable(buf, pos) // kerning kept in the older 'kern' table
 	}
 
-	// Marks the font did not position: centred over their base.
+	// Marks the font did not position: centred over their base, unless
+	// the script's marks are the font's to place (its glyphs then carry
+	// their own offsets).
 	for i := range buf {
+		if complex && f.HasScript(true, posScript) {
+			break
+		}
 		if !buf[i].Mark || pos[i].Attach >= 0 {
 			continue
 		}
@@ -441,17 +471,18 @@ func shapeRun(sc *scratch, a *runArena, s string, offs []int, text []rune, forms
 
 	run := glyphRun{font: font, width: float64(pen) * font.scale}
 	g0 := len(a.glyphs)
+	var over []string // texts of an Indic run's glyphs, when reordered
 	emit := func(i int) {
 		a.glyphs = append(a.glyphs, buf[i].ID)
-		t := s[offs[buf[i].Char]:offs[buf[i].Char+1]] // a substring: no copy
-		if buf[i].Part {
-			t = "" // the first glyph of its sequence carries the text
+		if over != nil {
+			a.texts = append(a.texts, over[i])
+			a.xs = append(a.xs, x[i]*font.scale)
+			a.ys = append(a.ys, y[i]*font.scale)
+			return
 		}
-		if m, ok := mirrored[buf[i].Char]; ok && len(buf[i].More) == 0 {
+		t := textOf(s, offs, &buf[i])
+		if m, ok := mirrored[buf[i].Char]; ok && len(buf[i].More) == 0 && !buf[i].Part {
 			t = m // the glyph shows the mirrored character
-		}
-		for _, c := range buf[i].More {
-			t += s[offs[c]:offs[c+1]]
 		}
 		if rtl && len(buf[i].More) > 0 {
 			// Text extraction puts right-to-left text in reading order by
@@ -470,34 +501,37 @@ func shapeRun(sc *scratch, a *runArena, s string, offs []int, text []rune, forms
 			attached++
 		}
 	}
+	order := sc.order[:0]
 	for k := 0; k < n; k++ {
 		i := at(k)
-		if attached == 0 { // no marks: drawing order is all there is
-			emit(i)
+		// Left to right, glyphs are written in the order of the text
+		// (reordered only where the script reorders them); right to left
+		// without marks, in drawing order.
+		if attached == 0 || !rtl {
+			order = append(order, i)
 			continue
 		}
 		if pos[i].Attach >= 0 {
 			continue
 		}
 		// Every glyph has its own position, so the order in the content
-		// stream only matters to text extraction: marks follow their base
-		// in reading order, which is before it in a right-to-left run.
-		// (A right-to-left run is written so that reversing it gives
-		// reading order: its marks are written in reverse too.)
-		if !rtl {
-			emit(i)
-			for j := 0; j < n; j++ {
-				if pos[j].Attach >= 0 && root[j] == i {
-					emit(j)
-				}
-			}
-			continue
-		}
+		// stream only matters to text extraction. A right-to-left run is
+		// written so that reversing it gives reading order: a mark is
+		// written before its base, and the marks of a base in reverse.
 		for j := n - 1; j >= 0; j-- {
 			if pos[j].Attach >= 0 && root[j] == i {
-				emit(j)
+				order = append(order, j)
 			}
 		}
+		order = append(order, i)
+	}
+	sc.order = order[:0]
+	if indic != nil {
+		over, run.spans = indicTexts(s, offs, buf, order)
+	} else if !rtl {
+		over, run.spans = clusterTexts(s, offs, buf, order)
+	}
+	for _, i := range order {
 		emit(i)
 	}
 	// Full slice expressions: a later run appending to the arena must not
@@ -507,6 +541,90 @@ func shapeRun(sc *scratch, a *runArena, s string, offs []int, text []rune, forms
 	run.xs, run.ys = a.xs[g0:g1:g1], a.ys[g0:g1:g1]
 	return run
 }
+
+// clusterTexts makes the texts of a left-to-right run read back as its
+// text when its glyphs do not stand for it in order: a character drawn as
+// several glyphs (Thai SARA AM as a ring and a vowel), or a ligature
+// joining characters around a mark drawn after it. Glyphs whose
+// characters overlap form a cluster; a cluster that does not spell its
+// text in order gives all of it to its first glyph, and readers get it in
+// an ActualText span. It returns nil when every glyph already stands for
+// its own text in order, the common case.
+func clusterTexts(s string, offs []int, buf []sfnt.Glyph, order []int) ([]string, []textSpan) {
+	prev, simple := -1, true
+	for _, i := range order {
+		g := &buf[i]
+		if g.Part || g.Char < prev {
+			simple = false
+			break
+		}
+		prev = g.Char
+		for _, c := range g.More {
+			if c < prev {
+				simple = false
+			}
+			prev = max(prev, c)
+		}
+	}
+	if simple {
+		return nil, nil
+	}
+	out := make([]string, len(buf))
+	var spans []textSpan
+	flush := func(from, to, lo, hi int, part bool) {
+		var joined string
+		for _, i := range order[from:to] {
+			joined += out[i]
+		}
+		want := s[offs[lo]:offs[hi+1]]
+		if to-from < 2 || (joined == want && !part) {
+			return
+		}
+		out[order[from]] = want
+		for _, i := range order[from+1 : to] {
+			out[i] = ""
+		}
+		spans = append(spans, textSpan{from: from, to: to, text: want})
+	}
+	from, lo, hi, part := 0, 0, -1, false
+	for k, i := range order {
+		g := &buf[i]
+		out[i] = textOf(s, offs, g)
+		l, h := g.Char, g.Char
+		for _, c := range g.More {
+			l, h = min(l, c), max(h, c)
+		}
+		if k > 0 && l > hi {
+			flush(from, k, lo, hi, part)
+			from, lo, hi, part = k, l, h, false
+		}
+		if k == 0 {
+			lo, hi = l, h
+		}
+		lo, hi = min(lo, l), max(hi, h)
+		part = part || g.Part
+	}
+	if len(order) > 0 {
+		flush(from, len(order), lo, hi, part)
+	}
+	return out, spans
+}
+
+// textOf is the text a glyph stands for: its character and those a
+// ligature joined to it; nothing for a further glyph of a sequence one
+// character became.
+func textOf(s string, offs []int, g *sfnt.Glyph) string {
+	t := s[offs[g.Char]:offs[g.Char+1]] // a substring: no copy
+	if g.Part {
+		t = "" // its character is carried by another glyph; a ligature's others are its own
+	}
+	for _, c := range g.More {
+		t += s[offs[c]:offs[c+1]]
+	}
+	return t
+}
+
+func isMark(r rune) bool { return unicode.Is(unicode.Mn, r) }
 
 func reverseRunes(s string) string {
 	r := []rune(s)
@@ -524,6 +642,7 @@ type scratch struct {
 	pos        []sfnt.Position
 	x, y       []float64
 	root       []int
+	order      []int
 	forms      []shape.Form
 	items      []textItem
 	idx        []int

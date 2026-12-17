@@ -19,7 +19,7 @@ High-performance, dependency-free PDF extraction for Go, Python and .NET.
   them to an existing PDF: line breaking, justification, orphans and widows, tables whose rows
   move or split across pages with repeated header rows; images (JPEG embedded without
   recompression, PNG with transparency, photo orientation applied); right-to-left and mixed text,
-  shaped with embedded TrueType fonts; streamed page by page
+  Arabic, the Indic scripts, Thai and Lao shaped with embedded TrueType fonts; streamed page by page
 * Optional, **constrained** language-model correction — off by default, with a guard that
   rejects any change that is not a local extraction repair (zero hallucination)
 

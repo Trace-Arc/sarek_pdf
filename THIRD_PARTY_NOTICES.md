@@ -42,7 +42,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## Unicode Character Database (generated tables)
 
 `internal/textnorm/compat_table.go`, `correct/diacritics_table.go`,
-`internal/bidi/tables.go` and `internal/shape/tables.go` are generated from the
+`internal/bidi/tables.go` and `internal/shape/tables.go` (from, among others,
+`IndicSyllabicCategory.txt` and `IndicPositionalCategory.txt`) are generated from the
 Unicode Character Database,
 and `internal/bidi/testdata/BidiCharacterTest-sample.txt` is a sample of its
 `BidiCharacterTest.txt`, distributed under the Unicode License v3:

@@ -193,7 +193,7 @@ func TestFlowErrors(t *testing.T) {
 		},
 		"unsupported script": func() error {
 			f := NewFlow(Style{Fonts: fonts, Size: 10})
-			f.Text(f.Root(), "नमस्ते")
+			f.Text(f.Root(), "ආයුබෝවන්")
 			return f.Err()
 		},
 		"cell outside a row": func() error {

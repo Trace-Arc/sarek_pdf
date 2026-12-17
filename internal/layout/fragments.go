@@ -18,16 +18,13 @@ const unmapped = "�"
 
 // isCombining reports whether text is non-empty and made only of
 // combining marks.
+//
+// A glyph whose text starts with a combining mark belongs to the letter
+// before it, wherever it is drawn: a mark, or a sign such as a virama and
+// consonant drawn as one subjoined glyph.
 func isCombining(text string) bool {
-	if text == "" {
-		return false
-	}
-	for _, r := range text {
-		if !unicode.Is(unicode.Mn, r) {
-			return false
-		}
-	}
-	return true
+	r, _ := utf8.DecodeRuneInString(text)
+	return text != "" && unicode.Is(unicode.Mn, r)
 }
 
 // frag is a horizontal run of glyphs on one baseline without large gaps.
@@ -167,7 +164,14 @@ func buildFragments(glyphs []content.Glyph, page model.Rect) []*frag {
 			continue
 		}
 		if g.NoText {
-			continue // part of a character another glyph carries
+			// Part of a character or syllable another glyph carries: it
+			// adds no text, but the word runs on over it, so the gap to
+			// the next letter is measured from its end.
+			if cur != nil && !cur.rotated && g.Horizontal() && sameLine(cur, g, bb) {
+				cur.lastX1 = max(cur.lastX1, g.End.X, g.Origin.X)
+				cur.bbox = cur.bbox.Union(bb)
+			}
+			continue
 		}
 		text := g.Text
 		if text == "" {
@@ -250,7 +254,13 @@ func buildFragments(glyphs []content.Glyph, page model.Rect) []*frag {
 				last := cur.lastX1
 				cur.appendGlyph(text, x0, x1, st, bb, g.Invisible, isMathGlyph(g, text), g.Origin.Y)
 				if mark {
-					cur.lastX1 = last // gaps are measured from letters, not marks
+					// Gaps are measured from letters, not marks; a sign with
+					// an advance of its own (a subjoined consonant drawn
+					// beside its base) ends the word further on.
+					cur.lastX1 = last
+					if g.End.X-g.Origin.X > 0.01*g.Size {
+						cur.lastX1 = max(last, x1)
+					}
 				}
 				cur.gidx = append(cur.gidx, int32(i))
 				if g.Size > cur.size {
