@@ -53,6 +53,11 @@ type Glyph struct {
 	Text  string
 	Width float64 // horizontal displacement in text space per unit size
 	Space bool    // single-byte code 32 (word spacing applies)
+	// NoText is set when the font's ToUnicode map gives the code no text
+	// on purpose (an empty mapping): the glyph draws part of a character
+	// another glyph stands for, such as the dots of an Arabic letter drawn
+	// apart. It is not an unknown character.
+	NoText bool
 }
 
 // Loader caches fonts per document (keyed by reference).
@@ -524,7 +529,12 @@ func (f *Font) Decode(s []byte, fn func(g Glyph)) {
 		if v, ok := f.cidW[cid]; ok {
 			w = v
 		}
-		fn(Glyph{Code: code, Bytes: n, Text: f.compositeText(code, n, cid), Width: w * 0.001, Space: n == 1 && code == 32})
+		t := f.compositeText(code, n, cid)
+		none := t == noText
+		if none {
+			t = ""
+		}
+		fn(Glyph{Code: code, Bytes: n, Text: t, NoText: none, Width: w * 0.001, Space: n == 1 && code == 32})
 		s = s[n:]
 	}
 }
@@ -536,7 +546,12 @@ func (f *Font) compositeText(code uint32, n int, cid uint32) string {
 	}
 	var t string
 	if f.toUnicode != nil {
-		t, _ = f.toUnicode.Lookup(code, n)
+		var found bool
+		if t, found = f.toUnicode.Lookup(code, n); found && t == "" {
+			t = noText // mapped to nothing on purpose: no fallback
+			f.uniCache.Store(k, t)
+			return t
+		}
 	}
 	if t == "" && f.cidUni != nil {
 		t = f.cidUni(cid)
@@ -552,6 +567,10 @@ func (f *Font) compositeText(code uint32, n int, cid uint32) string {
 	f.uniCache.Store(k, t)
 	return t
 }
+
+// noText is the cached text of a code the ToUnicode map gives no text;
+// Decode reports it as NoText with empty Text.
+const noText = "\x00none"
 
 // HasUnicode reports whether the font has any reliable text mapping.
 func (f *Font) HasUnicode() bool {

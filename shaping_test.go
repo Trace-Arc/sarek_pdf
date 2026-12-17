@@ -197,3 +197,32 @@ func BenchmarkShapeLatin(b *testing.B) {
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(len([]rune(line))), "ns/char")
 }
+
+// TestSplitGlyphExtractsOnce: a font that draws a letter as two glyphs (a
+// dotless body and its dots, by a multiple substitution) gives the
+// letter's text to the first only, and the letter extracts once.
+func TestSplitGlyphExtractsOnce(t *testing.T) {
+	const (
+		gSpace = 1 + iota
+		gQ
+		gBody
+		gDots
+	)
+	glyphs := []tf.Glyph{{Runes: []rune{' '}, Advance: 250}, {Runes: []rune{'q'}, Advance: 500},
+		{Advance: 500}, {Box: &[4]int{100, 600, 300, 700}}}
+	gsub := tf.Layout([]string{"latn", "DFLT"}, []tf.Feature{{Tag: "ccmp", Lookups: []int{0}}},
+		[]tf.Lookup{{Type: 2, Subtables: [][]byte{tf.MultipleSubst(map[uint16][]uint16{gQ: {gBody, gDots}})}}})
+	f := loadTestFont(t, tf.Build(tf.Font{Name: "Split Test", Glyphs: glyphs,
+		Tables: map[string][]byte{"GSUB": gsub, "GDEF": tf.GDEF(map[uint16]int{gDots: 3})}}))
+	ids, texts, _ := drawn(t, "qq", f)
+	if len(ids) != 4 || ids[0] != gBody || texts[0] != "q" || texts[1] != "" {
+		t.Fatalf("glyphs %v texts %q", ids, texts)
+	}
+	out := drawDoc(t, func(c *Canvas) {
+		c.SetFont(14, f)
+		c.FillText(40, 50, "qq")
+	})
+	if text, _ := out.Text(context.Background()); strings.TrimSpace(text) != "qq" {
+		t.Fatalf("extracted %q", text)
+	}
+}

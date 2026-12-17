@@ -12,6 +12,11 @@ type Glyph struct {
 	// Mark is set for combining marks; it classifies the glyph when the
 	// font's GDEF table does not.
 	Mark bool
+	// Part marks a further glyph of a multiple substitution: it draws part
+	// of the character the first glyph of the sequence stands for (the
+	// dots of an Arabic letter drawn apart, say), and stands for no text
+	// of its own.
+	Part bool
 
 	ligID   int // a ligature, and the marks that followed its components
 	ligComp int // for such a mark, the component (from 1) it followed
@@ -93,6 +98,7 @@ func (l *layout) substAt(lk *lookup, buf []Glyph, i int, lig *int, depth int) ([
 				out[k].ID = uint16(seq.u16(2 + 2*k))
 				if k > 0 {
 					out[k].More = nil // the characters stay with the first glyph
+					out[k].Part = true
 				}
 			}
 			buf = append(buf[:i], append(out, buf[i+1:]...)...)

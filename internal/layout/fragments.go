@@ -166,6 +166,9 @@ func buildFragments(glyphs []content.Glyph, page model.Rect) []*frag {
 		if bb.X1 < page.X0-1 || bb.X0 > page.X1+1 || bb.Y1 < page.Y0-1 || bb.Y0 > page.Y1+1 {
 			continue
 		}
+		if g.NoText {
+			continue // part of a character another glyph carries
+		}
 		text := g.Text
 		if text == "" {
 			text = unmapped
