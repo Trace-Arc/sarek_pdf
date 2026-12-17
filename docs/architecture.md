@@ -99,6 +99,7 @@ flowchart TB
 | `internal/content` | Executes content streams (text, paths, images, form XObjects, inline images) into positioned glyphs, vector paths and image placements in display coordinates. |
 | `internal/layout` | Turns glyphs into words, lines and paragraphs; recursive XY-cut reading order (any number of columns); headings, lists, alignment; ruled, rule-delimited and borderless tables; formula recognition from glyph geometry (display and inline); super/subscripts; vector drawings; right-to-left reordering; layout of OCR lines. |
 | `internal/typeset` | PDF generation, layout core: a flat tree of styled elements and text is laid out into pages of positioned text runs. Block flow with collapsing margins and padding, white space processing, line breaking at UAX #14 opportunities, alignment and justification, text-indent, tab stops, page breaks with orphans, widows and forced breaks. Streams one page at a time; a warm layout allocates a constant few bytes whatever the document length. Not yet connected to the public API; the HTML/CSS front end and PDF painter come next. |
+| `internal/bidi` | The Unicode Bidirectional Algorithm (UAX #9) for one paragraph on one line: explicit embeddings, overrides and isolates, weak and neutral types, paired brackets, line levels and visual order. Tables generated from the Unicode Character Database (`gen_tables.go`); checked against all 91,707 cases of `BidiCharacterTest.txt` (a sample is in `testdata`). |
 | `internal/sfnt` | TrueType font files for embedding: table directory (single fonts and `.ttc` collections), `cmap` formats 4 and 12, metrics, names, `OS/2` embedding permissions, and subsetting that keeps glyph indices (composite components followed). Bounds-checked and fuzzed. |
 | `internal/images` | Image export (JPEG pass-through, PNG), CCITT G3/G4 decoder, rasterisation of page images for OCR. |
 | `internal/textnorm` | Deterministic normalisation tables (generated from the Unicode Character Database). |
@@ -248,6 +249,7 @@ classDiagram
         +Rect / RoundedRect / Ellipse / Circle / Arc / Polyline / Polygon
         +Stroke() / Fill(FillRule) / FillStroke(FillRule) / Clip(FillRule)
         +SetFont(size float64, fonts ...*Font)
+        +SetTextDirection(TextDirection)
         +FillText(x, y float64, s string)
         +MeasureText(s string) float64
         +Overlay() (Overlay, error)
@@ -375,9 +377,14 @@ glyph indices with each font's own advances. At `Save` every font used is
 embedded once per document as a Type 0 font (Identity-H) over a CIDFontType2
 whose CIDs are glyph indices, with a subset font program (only the glyphs
 used, plus composite components; glyph indices unchanged, unused glyphs
-empty) and a ToUnicode CMap, so text extracts back exactly. Scripts that need
-right-to-left ordering or contextual shaping are refused with an error until
-shaping is implemented; CFF-outline fonts are reported as unsupported; fonts
+empty) and a ToUnicode CMap, so text extracts back exactly. Text is put in display order by
+the Unicode Bidirectional Algorithm (`internal/bidi`, UAX #9 for one line: base
+direction automatic or set with `SetTextDirection`, mirrored brackets in
+right-to-left runs, combining marks kept after their base). Combining marks are
+centred over their base glyph using the glyph outlines, with `TJ` adjustments
+that leave the line width unchanged, until positioning tables are applied.
+Scripts that need contextual shaping (Arabic, Syriac, the Indic scripts, Thai
+and others) are refused with an error until shaping is implemented; CFF-outline fonts are reported as unsupported; fonts
 whose licence forbids embedding are refused, and those that forbid subsetting
 are embedded whole.
 

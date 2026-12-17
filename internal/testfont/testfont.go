@@ -17,6 +17,9 @@ type Glyph struct {
 	Runes      []rune // characters mapped to the glyph
 	Advance    int    // in units of 1/1000 em
 	Components []int  // glyph indices; non-empty makes a composite glyph
+	// Box is the outline (x0, y0, x1, y1) when set; otherwise the
+	// outline spans the advance less 50 units on each side.
+	Box *[4]int
 }
 
 // Font describes a font to build.
@@ -52,7 +55,9 @@ func Build(f Font) []byte {
 	offsets := make([]int, n+1)
 	for i, g := range glyphs {
 		offsets[i] = len(glyf)
-		if len(g.Components) == 0 {
+		if g.Box != nil {
+			glyf = append(glyf, rectangle(g.Box[0], g.Box[1], g.Box[2], g.Box[3])...)
+		} else if len(g.Components) == 0 {
 			glyf = append(glyf, rectangle(50, 0, g.Advance-50, 700)...)
 		} else {
 			glyf = append(glyf, composite(g.Components)...)

@@ -115,6 +115,10 @@ func caption(fonts []*sarekpdf.Font) *sarekpdf.Canvas {
 		line += " · 中文 · 日本語 · 한국어"
 	}
 	c.FillText(40, 368, line)
+	if hasAll(fonts, "שלוםעולם") {
+		// Right-to-left text, with a number inside, ordered automatically.
+		c.FillText(40, 388, "עברית: שלום עולם 2026")
+	}
 	return c
 }
 
