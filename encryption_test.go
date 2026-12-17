@@ -150,3 +150,24 @@ func (l *limited) Read(b []byte) (int, error) {
 	}
 	return k, nil
 }
+
+// TestEncryptedCatalogReadableBeforeDecryption: strict readers (Adobe's,
+// Apple's) read the catalog, whose Extensions declare AES-256 in a PDF 1.7
+// file, before they can decrypt anything, so an encrypted file keeps it
+// out of the (encrypted) object streams.
+func TestEncryptedCatalogReadableBeforeDecryption(t *testing.T) {
+	enc := WithEncryption(Encryption{Permissions: PermPrint})
+	edited := saveWith(t, mustOpen(t, samplePDF(false)).Edit(), enc)
+	f := NewFlow(Style{Fonts: []*Font{latinFont(t)}, Size: 10})
+	f.Text(f.Root(), "Hello")
+	written, _ := writeFlow(t, f, testPage, enc)
+	for name, data := range map[string][]byte{"edited": edited, "generated": written} {
+		cat := bytes.Index(data, []byte("/Type /Catalog"))
+		if cat < 0 || !bytes.Contains(data[max(0, cat-200):cat], []byte("/ExtensionLevel 8")) {
+			t.Errorf("%s: catalog with its Extensions not readable without decrypting", name)
+		}
+		if _, err := OpenBytes(data); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
