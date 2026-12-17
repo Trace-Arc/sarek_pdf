@@ -38,6 +38,8 @@ type EditPage struct {
 	num   int // 1-based page number in the edited document
 	w, h  float64
 	draws []Overlay
+	notes []Note
+	links []Link
 }
 
 // Annotation describes an existing annotation, for RemoveAnnotations.
@@ -221,6 +223,9 @@ func (e *Editor) Save(ctx context.Context, w io.Writer) error {
 	cw := pdf.NewCompactWriter(w, version, c.alloc)
 	catalog, root := c.alloc(), c.alloc()
 
+	if err := e.checkLinks(); err != nil {
+		return err
+	}
 	refs := make([]pdf.Ref, len(e.pages))
 	for i, p := range e.pages {
 		refs[i] = c.alloc()
@@ -241,6 +246,10 @@ func (e *Editor) Save(ctx context.Context, w io.Writer) error {
 			pd = e.sourcePage(c, cw, p)
 		} else {
 			pd = e.addedPage(c, cw, p)
+		}
+		if added := e.newAnnotations(c, cw, p, refs); len(added) > 0 {
+			annots, _ := pd["Annots"].(pdf.Array)
+			pd["Annots"] = append(annots, added...)
 		}
 		pd["Parent"] = root
 		cw.Write(refs[i], pd)

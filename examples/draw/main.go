@@ -1,5 +1,6 @@
-// Command draw shows the drawing API: it draws a set of shapes on top of
-// a page of an existing PDF and writes the result to a new file.
+// Command draw shows the drawing and annotation APIs: it draws a set of
+// shapes on top of a page of an existing PDF, adds a sticky note with a
+// reply and two links, and writes the result to a new file.
 //
 //	go run ./examples/draw -in input.pdf -out drawn.pdf [-page 1]
 package main
@@ -45,6 +46,9 @@ func run(in, out string, n int) error {
 	if err := p.DrawCanvas(showcase()); err != nil {
 		return err
 	}
+	if err := annotate(p, ed.PageCount()); err != nil {
+		return err
+	}
 
 	f, err := os.Create(out)
 	if err != nil {
@@ -60,6 +64,31 @@ func run(in, out string, n int) error {
 	w, h := p.Size()
 	fmt.Printf("drew on page %d (%.0f x %.0f pt) of %s, wrote %s\n", n, w, h, in, out)
 	return nil
+}
+
+// annotate adds a sticky note with a reply, a link to the last page and a
+// link to a web page, beside the shapes.
+func annotate(p *sarekpdf.EditPage, last int) error {
+	note, err := p.AddNote(sarekpdf.Note{
+		At:       model.Point{X: 600, Y: 50},
+		Author:   "Zoë",
+		Subject:  "Example",
+		Contents: "Sticky notes take text in any script:\nسلام · 你好 · Привет",
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := p.AddNote(sarekpdf.Note{
+		At: model.Point{X: 625, Y: 50}, Author: "Ana", Contents: "A reply, shown as a thread.",
+		ReplyTo: note, Icon: sarekpdf.IconNote, Color: model.Color{R: 120, G: 200, B: 255},
+	}); err != nil {
+		return err
+	}
+	// The pie chart goes to the last page; the star opens a web page.
+	if err := p.AddLink(sarekpdf.Link{Rect: model.Rect{X0: 50, Y0: 210, X1: 150, Y1: 310}, Page: last}); err != nil {
+		return err
+	}
+	return p.AddLink(sarekpdf.Link{Rect: model.Rect{X0: 465, Y0: 215, X1: 555, Y1: 305}, URL: "https://pkg.go.dev/github.com/Trace-Arc/sarek_pdf"})
 }
 
 // showcase draws one of each kind of shape and style, starting 40 points
