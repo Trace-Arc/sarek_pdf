@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 )
 
 var be = binary.BigEndian
@@ -27,6 +28,10 @@ type Font struct {
 	bmp        map[rune]uint16
 	groups     []group // format 12 groups, sorted, for characters beyond the BMP
 	longLoca   bool
+
+	locaOnce sync.Once
+	loca     []uint32 // glyph offsets, read on first use
+	locaErr  error
 
 	PostScriptName string
 	FamilyName     string
@@ -307,6 +312,20 @@ func (f *Font) GlyphIndex(r rune) (uint16, bool) {
 	}
 	g, ok := f.bmp[r]
 	return g, ok
+}
+
+// GlyphBounds returns the horizontal extent of glyph g's outline in font
+// units; ok is false for an empty glyph.
+func (f *Font) GlyphBounds(g uint16) (xMin, xMax int, ok bool) {
+	f.locaOnce.Do(func() { f.loca, f.locaErr = f.locations() })
+	if f.locaErr != nil || int(g) >= f.numGlyphs {
+		return 0, 0, false
+	}
+	data := f.tables["glyf"][f.loca[g]:f.loca[g+1]]
+	if len(data) < 10 {
+		return 0, 0, false
+	}
+	return int(int16(be.Uint16(data[2:]))), int(int16(be.Uint16(data[6:]))), true
 }
 
 // Advance returns the advance width of glyph g in font units.

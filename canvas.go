@@ -47,6 +47,7 @@ type Canvas struct {
 type fontState struct {
 	fonts []*Font
 	size  float64
+	dir   TextDirection
 }
 
 // LineCap is the shape of the ends of open stroked lines
@@ -532,7 +533,22 @@ func (c *Canvas) SetFont(size float64, fonts ...*Font) {
 			return
 		}
 	}
-	c.font = fontState{fonts: append([]*Font(nil), fonts...), size: size}
+	c.font = fontState{fonts: append([]*Font(nil), fonts...), size: size, dir: c.font.dir}
+}
+
+// SetTextDirection sets the base direction of text: TextAuto (the
+// initial value) takes it from the first letter with a strong direction.
+// Mixed text, such as Latin words or numbers in a Hebrew sentence, is
+// ordered by the Unicode Bidirectional Algorithm within that base
+// direction. The direction is part of the state Save and Restore keep.
+func (c *Canvas) SetTextDirection(d TextDirection) {
+	if c.ok() {
+		if d > TextRTL {
+			c.fail("invalid text direction %d", d)
+			return
+		}
+		c.font.dir = d
+	}
 }
 
 // MeasureText returns the width of s in points, set in the current fonts.
@@ -540,7 +556,7 @@ func (c *Canvas) MeasureText(s string) float64 {
 	if !c.ok() {
 		return 0
 	}
-	runs, err := layoutText(s, c.font.fonts)
+	runs, err := layoutText(s, c.font.fonts, c.font.dir)
 	if err != nil {
 		c.fail("%v", err)
 		return 0
@@ -552,19 +568,21 @@ func (c *Canvas) MeasureText(s string) float64 {
 	return w * c.font.size / 1000
 }
 
-// FillText draws s on one line, in the fill colour, with the start of its
-// baseline at (x, y).
+// FillText draws s on one line, in the fill colour, with the left end of
+// its baseline at (x, y).
 //
-// Text is set glyph by glyph with each font's own advance widths: no
-// kerning or ligatures yet. Scripts that need right-to-left ordering or
-// contextual shaping (Arabic, Hebrew, the Indic scripts, Thai and others)
-// are refused with an error rather than drawn wrongly; so are characters
-// no font has, and control characters.
+// Characters are put in display order by the Unicode Bidirectional
+// Algorithm, so right-to-left text such as Hebrew, and numbers or Latin
+// words inside it, read correctly; see SetTextDirection. Text is set glyph
+// by glyph with each font's own advance widths: no kerning or ligatures
+// yet. Scripts that need contextual shaping (Arabic, Syriac, the Indic
+// scripts, Thai and others) are refused with an error rather than drawn
+// wrongly; so are characters no font has, and control characters.
 func (c *Canvas) FillText(x, y float64, s string) {
 	if !c.ok(x, y) || s == "" {
 		return
 	}
-	runs, err := layoutText(s, c.font.fonts)
+	runs, err := layoutText(s, c.font.fonts, c.font.dir)
 	if err != nil {
 		c.fail("%v", err)
 		return
@@ -580,15 +598,50 @@ func (c *Canvas) FillText(x, y float64, s string) {
 		c.ops = append(c.ops, c.fontName(r.font)...)
 		c.ops = append(c.ops, ' ')
 		c.ops = appendNums(c.ops, c.font.size)
-		c.ops = append(c.ops, " Tf\n<"...)
+		c.ops = append(c.ops, " Tf\n"...)
 		used := c.glyphs[r.font]
 		for i, g := range r.glyphs {
-			c.ops = append(c.ops, hex[g>>12], hex[g>>8&15], hex[g>>4&15], hex[g&15])
 			if _, ok := used[g]; !ok {
 				used[g] = r.texts[i]
 			}
 		}
-		c.ops = append(c.ops, "> Tj\n"...)
+		if r.shift == nil {
+			c.ops = append(c.ops, '<')
+			for _, g := range r.glyphs {
+				c.ops = append(c.ops, hex[g>>12], hex[g>>8&15], hex[g>>4&15], hex[g&15])
+			}
+			c.ops = append(c.ops, "> Tj\n"...)
+			continue
+		}
+		// Glyphs with position adjustments between them (ISO 32000-2
+		// §9.4.3: a number in a TJ array moves the next glyph left by
+		// that many thousandths of the font size).
+		c.ops = append(c.ops, '[')
+		open := false
+		for i, g := range r.glyphs {
+			if d := r.shift[i]; d != 0 {
+				if open {
+					c.ops = append(c.ops, '>')
+					open = false
+				}
+				c.ops = append(c.ops, ' ')
+				c.ops = appendNums(c.ops, -d)
+				c.ops = append(c.ops, ' ')
+			}
+			if !open {
+				c.ops = append(c.ops, '<')
+				open = true
+			}
+			c.ops = append(c.ops, hex[g>>12], hex[g>>8&15], hex[g>>4&15], hex[g&15])
+		}
+		if open {
+			c.ops = append(c.ops, '>')
+		}
+		if r.tail != 0 {
+			c.ops = append(c.ops, ' ')
+			c.ops = appendNums(c.ops, -r.tail)
+		}
+		c.ops = append(c.ops, "] TJ\n"...)
 	}
 	c.ops = append(c.ops, "ET\n"...)
 }

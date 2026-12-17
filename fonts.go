@@ -9,7 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf16"
-	"unicode/utf8"
+
+	"github.com/Trace-Arc/sarek_pdf/internal/bidi"
 
 	"github.com/Trace-Arc/sarek_pdf/internal/pdf"
 	"github.com/Trace-Arc/sarek_pdf/internal/sfnt"
@@ -68,7 +69,7 @@ var shapingScripts = []struct {
 	name  string
 	table *unicode.RangeTable
 }{
-	{"Arabic", unicode.Arabic}, {"Hebrew", unicode.Hebrew}, {"Syriac", unicode.Syriac},
+	{"Arabic", unicode.Arabic}, {"Syriac", unicode.Syriac},
 	{"Thaana", unicode.Thaana}, {"N'Ko", unicode.Nko}, {"Samaritan", unicode.Samaritan},
 	{"Mandaic", unicode.Mandaic}, {"Adlam", unicode.Adlam}, {"Hanifi Rohingya", unicode.Hanifi_Rohingya},
 	{"Devanagari", unicode.Devanagari}, {"Bengali", unicode.Bengali}, {"Gurmukhi", unicode.Gurmukhi},
@@ -82,9 +83,10 @@ var shapingScripts = []struct {
 }
 
 func needsShaping(r rune) string {
-	// Fast path: Latin, Greek, Cyrillic and other alphabets below Hebrew,
-	// and the symbol, CJK and Hangul blocks, have none of these scripts.
-	if r < 0x0590 || (r >= 0x2000 && r < 0xA800) || (r >= 0xAC00 && r < 0xFB1D) {
+	// Fast path: Latin, Greek, Cyrillic, Armenian, Hebrew, the symbol, CJK
+	// and Hangul blocks, and Hebrew presentation forms, have none of these
+	// scripts.
+	if r < 0x0600 || (r >= 0x2000 && r < 0xA800) || (r >= 0xAC00 && r < 0xFB50) {
 		return ""
 	}
 	for _, s := range shapingScripts {
@@ -92,8 +94,9 @@ func needsShaping(r rune) string {
 			return s.name
 		}
 	}
-	// Right-to-left letters in the presentation-form and supplementary blocks.
-	if (r >= 0xFB1D && r <= 0xFDFF) || (r >= 0xFE70 && r <= 0xFEFF) || (r >= 0x10800 && r <= 0x10FFF) || (r >= 0x1E800 && r <= 0x1EFFF) {
+	// Arabic presentation forms, and the supplementary blocks of
+	// right-to-left scripts, many of which join or reorder.
+	if (r >= 0xFB50 && r <= 0xFDFF) || (r >= 0xFE70 && r <= 0xFEFF) || (r >= 0x10800 && r <= 0x10FFF) || (r >= 0x1E800 && r <= 0x1EFFF) {
 		return "right-to-left"
 	}
 	return ""
@@ -105,23 +108,121 @@ type glyphRun struct {
 	glyphs []uint16
 	texts  []string // the text each glyph stands for
 	width  float64  // in 1/1000 em
+	// shift[i] moves the pen before glyph i, and tail after the last
+	// glyph, in 1/1000 em to the right. They place combining marks; nil
+	// when the run has none.
+	shift []float64
+	tail  float64
+
+	base     int     // index of the last base glyph, -1 if none yet
+	fromBase float64 // pen position relative to that base's origin
 }
 
-// layoutText splits s into runs, each in the first font of fonts that
-// has its characters. Combining marks stay with the font of the
-// character they combine with when that font has them.
-func layoutText(s string, fonts []*Font) ([]glyphRun, error) {
+// placeMark positions glyph g, a combining mark, centred horizontally
+// over the base glyph before it, and returns the pen to the end of the
+// base, so marks add no width. Fonts design mark outlines for positioning
+// tables that are not applied yet, and differently for different
+// scripts; centring on the outline is right for all of them, and close to
+// what those tables do for the common marks.
+func (run *glyphRun) placeMark(g uint16) bool {
+	if run.base < 0 {
+		return false
+	}
+	f := run.font
+	lo, hi, ok := f.f.GlyphBounds(g)
+	if !ok {
+		return false
+	}
+	baseW := f.width(run.glyphs[run.base])
+	markLo, markW := float64(lo)*f.scale, float64(hi-lo)*f.scale
+	origin := (baseW-markW)/2 - markLo // mark origin, relative to the base origin
+	if run.shift == nil {
+		run.shift = make([]float64, len(run.glyphs))
+	}
+	run.shift = append(run.shift, origin-run.fromBase)
+	run.fromBase = origin + f.width(g)
+	run.glyphs = append(run.glyphs, g)
+	// Before the next glyph, back to the end of the base.
+	run.tail = baseW - run.fromBase
+	return true
+}
+
+// add appends a base (or unpositioned) glyph.
+func (run *glyphRun) add(g uint16) {
+	if run.shift != nil {
+		run.shift = append(run.shift, run.tail)
+	}
+	run.tail = 0
+	run.base = len(run.glyphs)
+	run.glyphs = append(run.glyphs, g)
+	run.fromBase = run.font.width(g)
+	run.width += run.font.width(g)
+}
+
+// TextDirection is the base direction of a line of text.
+type TextDirection uint8
+
+const (
+	// TextAuto takes the direction of the first letter with a strong
+	// direction: right to left for Hebrew, left to right for Latin.
+	TextAuto TextDirection = iota
+	TextLTR
+	TextRTL
+)
+
+// layoutText returns s as runs in visual order, left to right, each set
+// in the first font of fonts that has its characters.
+//
+// The order comes from the Unicode Bidirectional Algorithm (UAX #9) for
+// a single line with base direction dir. In right-to-left runs, combining
+// marks are kept after their base character (L3), so they are drawn over
+// it, and characters with a mirrored form are mirrored (L4). Formatting
+// characters, which have no appearance, are not drawn. Combining marks
+// stay with the font of their base character when that font has them.
+func layoutText(s string, fonts []*Font, dir TextDirection) ([]glyphRun, error) {
 	if len(fonts) == 0 {
 		return nil, errors.New("no font set")
 	}
-	var runs []glyphRun
-	var prev *Font
+	text := make([]rune, 0, len(s))
+	offs := make([]int, 0, len(s)+1) // byte offset of each character in s
 	for i, r := range s {
+		text = append(text, r)
+		offs = append(offs, i)
+	}
+	offs = append(offs, len(s))
+	for _, r := range text {
 		if unicode.IsControl(r) {
 			return nil, fmt.Errorf("control character %U in text; FillText draws one line", r)
 		}
 		if script := needsShaping(r); script != "" {
-			return nil, fmt.Errorf("%s text (%U) needs shaping or right-to-left layout, which is not supported yet", script, r)
+			return nil, fmt.Errorf("%s text (%U) needs shaping, which is not supported yet", script, r)
+		}
+	}
+	var levels []uint8
+	var order []int
+	if bidi.PlainLTR(text, bidi.Direction(dir)) {
+		levels, order = make([]uint8, len(text)), make([]int, len(text))
+		for i := range order {
+			order[i] = i
+		}
+	} else {
+		para := bidi.Resolve(text, bidi.Direction(dir))
+		levels, order = para.LineLevels(), para.VisualOrder()
+		keepMarksAfterBase(text, levels, order)
+	}
+
+	var runs []glyphRun
+	var prev *Font
+	for _, i := range order {
+		r := text[i]
+		if unicode.Is(unicode.Cf, r) {
+			continue // formatting characters have no appearance
+		}
+		str := s[offs[i]:offs[i+1]] // a substring: no copy
+		if levels[i]%2 == 1 {
+			if m, ok := bidi.Mirror(r); ok {
+				r, str = m, string(m)
+			}
 		}
 		var font *Font
 		var g uint16
@@ -142,15 +243,38 @@ func layoutText(s string, fonts []*Font) ([]glyphRun, error) {
 			return nil, fmt.Errorf("no font has a glyph for %q (%U)", r, r)
 		}
 		if len(runs) == 0 || runs[len(runs)-1].font != font {
-			runs = append(runs, glyphRun{font: font})
+			runs = append(runs, glyphRun{font: font, base: -1})
 		}
 		run := &runs[len(runs)-1]
-		run.glyphs = append(run.glyphs, g)
-		run.texts = append(run.texts, s[i:i+utf8.RuneLen(r)]) // a substring: no copy
-		run.width += font.width(g)
+		if !(unicode.Is(unicode.Mn, r) && run.placeMark(g)) {
+			run.add(g)
+		}
+		run.texts = append(run.texts, str)
 		prev = font
 	}
 	return runs, nil
+}
+
+// keepMarksAfterBase moves combining marks that the reordering placed
+// before their base character in a right-to-left run back after it
+// (UAX #9 L3), since a mark is drawn over the character before it.
+func keepMarksAfterBase(text []rune, levels []uint8, order []int) {
+	isMark := func(i int) bool { return bidi.ClassOf(text[i]) == bidi.NSM }
+	for k := 0; k < len(order); k++ {
+		if levels[order[k]]%2 == 0 || !isMark(order[k]) {
+			continue
+		}
+		j := k
+		for j < len(order) && levels[order[j]]%2 == 1 && isMark(order[j]) {
+			j++
+		}
+		if j < len(order) && levels[order[j]]%2 == 1 {
+			for a, b := k, j; a < b; a, b = a+1, b-1 {
+				order[a], order[b] = order[b], order[a]
+			}
+		}
+		k = j
+	}
 }
 
 // ---- embedding ----
