@@ -39,9 +39,9 @@ type Canvas struct {
 	err     error
 
 	font      fontState
-	fontStack []fontState                 // pushed by Save
-	fontNames map[*Font]string            // resource name of each font used
-	glyphs    map[*Font]map[uint16]string // glyphs used, with their text
+	fontStack []fontState      // pushed by Save
+	fontNames map[*Font]string // resource name of each font used
+	refs      []glyphRef       // every glyph code written, for the CIDs set at Save
 }
 
 type fontState struct {
@@ -572,12 +572,13 @@ func (c *Canvas) MeasureText(s string) float64 {
 // its baseline at (x, y).
 //
 // Characters are put in display order by the Unicode Bidirectional
-// Algorithm, so right-to-left text such as Hebrew, and numbers or Latin
-// words inside it, read correctly; see SetTextDirection. Text is set glyph
-// by glyph with each font's own advance widths: no kerning or ligatures
-// yet. Scripts that need contextual shaping (Arabic, Syriac, the Indic
-// scripts, Thai and others) are refused with an error rather than drawn
-// wrongly; so are characters no font has, and control characters.
+// Algorithm, so right-to-left text such as Arabic and Hebrew, and numbers
+// or Latin words inside it, read correctly; see SetTextDirection. Text is
+// shaped with each font's OpenType tables: Arabic letters join, ligatures
+// form, pairs are kerned and marks are placed by the font's anchors.
+// Scripts whose shaping is not implemented yet (Syriac, the Indic scripts,
+// Thai and others) are refused with an error rather than drawn wrongly;
+// so are characters no font has, and control characters.
 func (c *Canvas) FillText(x, y float64, s string) {
 	if !c.ok(x, y) || s == "" {
 		return
@@ -592,34 +593,32 @@ func (c *Canvas) FillText(x, y float64, s string) {
 	c.ops = append(c.ops, "BT\n1 0 0 -1 "...)
 	c.ops = appendNums(c.ops, x, y)
 	c.ops = append(c.ops, " Tm\n"...)
+	// Each glyph is placed exactly where shaping put it: horizontal
+	// adjustments go in TJ arrays (ISO 32000-2 §9.4.3: a number moves the
+	// next glyph left by that many thousandths of the font size), vertical
+	// ones (marks above or below) through the text rise, Ts (§9.3.7).
 	const hex = "0123456789ABCDEF"
+	size := c.font.size
+	pen, start, rise := 0.0, 0.0, 0.0 // in 1/1000 em from the start of the line
 	for _, r := range runs {
 		c.ops = append(c.ops, '/')
 		c.ops = append(c.ops, c.fontName(r.font)...)
 		c.ops = append(c.ops, ' ')
-		c.ops = appendNums(c.ops, c.font.size)
-		c.ops = append(c.ops, " Tf\n"...)
-		used := c.glyphs[r.font]
-		for i, g := range r.glyphs {
-			if _, ok := used[g]; !ok {
-				used[g] = r.texts[i]
-			}
-		}
-		if r.shift == nil {
-			c.ops = append(c.ops, '<')
-			for _, g := range r.glyphs {
-				c.ops = append(c.ops, hex[g>>12], hex[g>>8&15], hex[g>>4&15], hex[g&15])
-			}
-			c.ops = append(c.ops, "> Tj\n"...)
-			continue
-		}
-		// Glyphs with position adjustments between them (ISO 32000-2
-		// §9.4.3: a number in a TJ array moves the next glyph left by
-		// that many thousandths of the font size).
-		c.ops = append(c.ops, '[')
+		c.ops = appendNums(c.ops, size)
+		c.ops = append(c.ops, " Tf\n["...)
 		open := false
-		for i, g := range r.glyphs {
-			if d := r.shift[i]; d != 0 {
+		for k, g := range r.glyphs {
+			if y := r.ys[k]; y != rise {
+				if open {
+					c.ops = append(c.ops, '>')
+					open = false
+				}
+				c.ops = append(c.ops, "] TJ\n"...)
+				c.ops = appendNums(c.ops, y*size/1000)
+				c.ops = append(c.ops, " Ts\n["...)
+				rise = y
+			}
+			if d := start + r.xs[k] - pen; d > 1e-6 || d < -1e-6 {
 				if open {
 					c.ops = append(c.ops, '>')
 					open = false
@@ -627,21 +626,26 @@ func (c *Canvas) FillText(x, y float64, s string) {
 				c.ops = append(c.ops, ' ')
 				c.ops = appendNums(c.ops, -d)
 				c.ops = append(c.ops, ' ')
+				pen += d
 			}
 			if !open {
 				c.ops = append(c.ops, '<')
 				open = true
 			}
+			// The glyph index is written now and replaced at Save by the
+			// character ID the document gives this glyph with this text.
+			c.refs = append(c.refs, glyphRef{off: len(c.ops), font: r.font, gid: g, text: r.texts[k]})
 			c.ops = append(c.ops, hex[g>>12], hex[g>>8&15], hex[g>>4&15], hex[g&15])
+			pen += r.font.width(g)
 		}
 		if open {
 			c.ops = append(c.ops, '>')
 		}
-		if r.tail != 0 {
-			c.ops = append(c.ops, ' ')
-			c.ops = appendNums(c.ops, -r.tail)
-		}
 		c.ops = append(c.ops, "] TJ\n"...)
+		start += r.width
+	}
+	if rise != 0 { // the text rise outlives the text object: reset it
+		c.ops = append(c.ops, "0 Ts\n"...)
 	}
 	c.ops = append(c.ops, "ET\n"...)
 }
@@ -653,11 +657,10 @@ func (c *Canvas) fontName(f *Font) string {
 		return name
 	}
 	if c.fontNames == nil {
-		c.fontNames, c.glyphs = map[*Font]string{}, map[*Font]map[uint16]string{}
+		c.fontNames = map[*Font]string{}
 	}
 	name := "TF" + strconv.Itoa(len(c.fontNames)+1)
 	c.fontNames[f] = name
-	c.glyphs[f] = map[uint16]string{}
 	return name
 }
 
@@ -677,15 +680,10 @@ func (c *Canvas) Overlay() (Overlay, error) {
 	o := Overlay{Ops: ops}
 	if len(c.fontNames) > 0 {
 		o.textFonts = make(map[string]*Font, len(c.fontNames))
-		o.glyphs = make(map[*Font]map[uint16]string, len(c.glyphs))
 		for f, name := range c.fontNames {
 			o.textFonts[name] = f
-			used := make(map[uint16]string, len(c.glyphs[f]))
-			for g, s := range c.glyphs[f] {
-				used[g] = s
-			}
-			o.glyphs[f] = used
 		}
+		o.refs = append([]glyphRef(nil), c.refs...)
 	}
 	if len(c.opacity) > 0 {
 		o.Opacity = make(map[string]Opacity, len(c.opacity))

@@ -5,6 +5,7 @@ package layout
 
 import (
 	"math"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Trace-Arc/sarek_pdf/internal/content"
@@ -14,6 +15,20 @@ import (
 // unmapped marks glyphs whose Unicode value cannot be determined. We never
 // guess characters (see CONSTITUTION.md, Article 3).
 const unmapped = "�"
+
+// isCombining reports whether text is non-empty and made only of
+// combining marks.
+func isCombining(text string) bool {
+	if text == "" {
+		return false
+	}
+	for _, r := range text {
+		if !unicode.Is(unicode.Mn, r) {
+			return false
+		}
+	}
+	return true
+}
 
 // frag is a horizontal run of glyphs on one baseline without large gaps.
 type frag struct {
@@ -211,6 +226,12 @@ func buildFragments(glyphs []content.Glyph, page model.Rect) []*frag {
 		if cur != nil && !cur.rotated && sameLine(cur, g, bb) {
 			gap := x0 - cur.lastX1
 			size := max(cur.size, g.Size)
+			// A combining mark belongs to a letter beside it and sits
+			// over it, wherever it is drawn: it never breaks a word.
+			mark := isCombining(text)
+			if mark && gap < 3*size && gap > -3*size {
+				gap = 0
+			}
 			switch {
 			case gap > 1.0*size || gap < -0.6*size:
 				cur = nil // column break or jump back: new fragment
@@ -223,7 +244,11 @@ func buildFragments(glyphs []content.Glyph, page model.Rect) []*frag {
 			}
 			if cur != nil {
 				cur.pendSp = false
+				last := cur.lastX1
 				cur.appendGlyph(text, x0, x1, st, bb, g.Invisible, isMathGlyph(g, text), g.Origin.Y)
+				if mark {
+					cur.lastX1 = last // gaps are measured from letters, not marks
+				}
 				cur.gidx = append(cur.gidx, int32(i))
 				if g.Size > cur.size {
 					cur.size = g.Size
