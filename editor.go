@@ -560,13 +560,35 @@ func matrixOps(m content.Matrix) []byte {
 	return b
 }
 
-// appendNum writes v with at most six decimals and no exponent.
+// appendNum writes v rounded to six decimals, trailing zeros dropped, no
+// exponent. Drawing writes one number per coordinate, so this works in
+// integers instead of general float formatting.
 func appendNum(b []byte, v float64) []byte {
-	v = math.Round(v*1e6) / 1e6
-	if v == 0 {
-		v = 0 // no "-0"
+	n := math.Round(v * 1e6)
+	if math.Abs(n) >= 1<<53 { // beyond exact integers; callers limit inputs well below this
+		return strconv.AppendFloat(b, n/1e6, 'f', -1, 64)
 	}
-	return strconv.AppendFloat(b, v, 'f', -1, 64)
+	i := int64(n)
+	if i < 0 {
+		b = append(b, '-')
+		i = -i
+	}
+	b = strconv.AppendInt(b, i/1e6, 10)
+	frac := i % 1e6
+	if frac == 0 {
+		return b
+	}
+	var d [7]byte
+	d[0] = '.'
+	for k := 6; k >= 1; k-- {
+		d[k] = '0' + byte(frac%10)
+		frac /= 10
+	}
+	end := 7
+	for d[end-1] == '0' {
+		end--
+	}
+	return append(b, d[:end]...)
 }
 
 func sortedKeys(d pdf.Dict) []pdf.Name {
