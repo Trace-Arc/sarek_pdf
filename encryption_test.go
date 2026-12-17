@@ -96,7 +96,8 @@ func TestSaveEncryptedReproducibleOnlyWithRand(t *testing.T) {
 	build := func(enc Encryption) []byte {
 		e := mustOpen(t, onePage("", "BT /F1 12 Tf 72 700 Td (x) Tj ET")).Edit()
 		p, _ := e.Page(1)
-		p.AddNote(Note{Contents: "note"})
+		_, err := p.AddNote(Note{Contents: "note"})
+		must(t, err)
 		return saveWith(t, e, WithEncryption(enc))
 	}
 	if !bytes.Equal(build(Encryption{Rand: &predictable{}}), build(Encryption{Rand: &predictable{}})) {

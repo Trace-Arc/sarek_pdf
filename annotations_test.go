@@ -224,9 +224,11 @@ func TestAnnotationsAreDeterministic(t *testing.T) {
 	build := func() []byte {
 		e := mustOpen(t, onePage("/Rotate 90", "")).Edit()
 		p, _ := e.Page(1)
-		n, _ := p.AddNote(Note{Author: "A", Contents: "one", Name: "x"})
-		p.AddNote(Note{Author: "B", Contents: "two", ReplyTo: n})
-		p.AddLink(Link{Rect: model.Rect{X1: 10, Y1: 10}, URL: "https://example.com"})
+		n, err := p.AddNote(Note{Author: "A", Contents: "one", Name: "x"})
+		must(t, err)
+		_, err = p.AddNote(Note{Author: "B", Contents: "two", ReplyTo: n})
+		must(t, err)
+		must(t, p.AddLink(Link{Rect: model.Rect{X1: 10, Y1: 10}, URL: "https://example.com"}))
 		return save(t, e)
 	}
 	if !bytes.Equal(build(), build()) {
