@@ -21,6 +21,8 @@ type CompactWriter struct {
 	alloc   func() Ref
 	entries []xrefOut // by object number
 
+	enc *Encryptor // nil: not encrypted
+
 	stmRef Ref    // object stream being filled
 	stmHdr []byte // "num offset" pairs
 	stmBuf []byte // the objects
@@ -58,14 +60,24 @@ func (cw *CompactWriter) set(num uint32, e xrefOut) {
 	cw.entries[num] = e
 }
 
+// Encrypt makes the writer encrypt everything it writes from now on with
+// e, and record the encryption dictionary in the trailer. Call it before
+// the first Write.
+func (cw *CompactWriter) Encrypt(e *Encryptor) { cw.enc = e }
+
 // Write writes object o as ref. Streams are written directly; any other
 // object goes into an object stream.
 func (cw *CompactWriter) Write(ref Ref, o Object) {
 	if s, ok := o.(*Stream); ok {
 		cw.set(ref.Num, xrefOut{typ: 1, field: uint64(cw.fw.Offset())})
+		if cw.enc != nil {
+			s = cw.enc.Object(s).(*Stream)
+		}
 		cw.fw.WriteObject(Ref{Num: ref.Num}, s)
 		return
 	}
+	// Objects inside an object stream are not encrypted one by one: the
+	// object stream is encrypted as a whole (ISO 32000-2 §7.6.2).
 	if cw.stmN == 0 {
 		cw.stmRef = cw.alloc()
 	}
@@ -88,10 +100,14 @@ func (cw *CompactWriter) flushStm() {
 	first := len(cw.stmHdr)
 	data := append(cw.stmHdr, cw.stmBuf...)
 	cw.set(cw.stmRef.Num, xrefOut{typ: 1, field: uint64(cw.fw.Offset())})
+	raw := Deflate(data)
+	if cw.enc != nil {
+		raw = cw.enc.encrypt(raw)
+	}
 	cw.fw.WriteObject(cw.stmRef, &Stream{Dict: Dict{
 		"Type": Name("ObjStm"), "N": Integer(cw.stmN), "First": Integer(first),
 		"Filter": Name("FlateDecode"),
-	}, Raw: Deflate(data)})
+	}, Raw: raw})
 	cw.stmHdr, cw.stmBuf, cw.stmN = data[:0], cw.stmBuf[:0], 0
 }
 
@@ -102,6 +118,17 @@ func (cw *CompactWriter) flushStm() {
 // always carries the identical ID.
 func (cw *CompactWriter) Finish(trailer Dict) error {
 	cw.flushStm()
+	if cw.enc != nil {
+		if err := cw.enc.Err(); err != nil {
+			return err
+		}
+		// The encryption dictionary is itself never encrypted, and is not
+		// kept in an object stream.
+		ref := cw.alloc()
+		cw.set(ref.Num, xrefOut{typ: 1, field: uint64(cw.fw.Offset())})
+		cw.fw.WriteObject(ref, cw.enc.Dict())
+		trailer["Encrypt"] = ref
+	}
 	xref := cw.alloc()
 	cw.set(xref.Num, xrefOut{typ: 1, field: uint64(cw.fw.Offset())})
 

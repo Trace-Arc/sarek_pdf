@@ -1,8 +1,10 @@
 // Command draw shows the drawing and annotation APIs: it draws a set of
 // shapes on top of a page of an existing PDF, adds a sticky note with a
-// reply and two links, and writes the result to a new file.
+// reply and two links, and writes the result to a new file. With
+// -readonly the file is encrypted so that it opens without a password but
+// readers allow only printing and copying.
 //
-//	go run ./examples/draw -in input.pdf -out drawn.pdf [-page 1]
+//	go run ./examples/draw -in input.pdf -out drawn.pdf [-page 1] [-readonly]
 package main
 
 import (
@@ -20,18 +22,19 @@ func main() {
 	in := flag.String("in", "", "input PDF")
 	out := flag.String("out", "drawn.pdf", "output PDF")
 	page := flag.Int("page", 1, "page to draw on")
+	readonly := flag.Bool("readonly", false, "encrypt: allow printing and copying only")
 	flag.Parse()
 	if *in == "" {
 		fmt.Fprintln(os.Stderr, "usage: draw -in input.pdf [-out drawn.pdf] [-page 1]")
 		os.Exit(2)
 	}
-	if err := run(*in, *out, *page); err != nil {
+	if err := run(*in, *out, *page, *readonly); err != nil {
 		fmt.Fprintln(os.Stderr, "draw:", err)
 		os.Exit(1)
 	}
 }
 
-func run(in, out string, n int) error {
+func run(in, out string, n int, readonly bool) error {
 	doc, err := sarekpdf.Open(in)
 	if err != nil {
 		return err
@@ -46,7 +49,7 @@ func run(in, out string, n int) error {
 	if err := p.DrawCanvas(showcase()); err != nil {
 		return err
 	}
-	if err := annotate(p, ed.PageCount()); err != nil {
+	if err := annotate(p, ed.PageCount(), readonly); err != nil {
 		return err
 	}
 
@@ -54,7 +57,13 @@ func run(in, out string, n int) error {
 	if err != nil {
 		return err
 	}
-	if err := ed.Save(context.Background(), f); err != nil {
+	var opts []sarekpdf.SaveOption
+	if readonly {
+		opts = append(opts, sarekpdf.WithEncryption(sarekpdf.Encryption{
+			Permissions: sarekpdf.PermPrint | sarekpdf.PermPrintHighQuality | sarekpdf.PermCopy | sarekpdf.PermAccessibility,
+		}))
+	}
+	if err := ed.Save(context.Background(), f, opts...); err != nil {
 		f.Close()
 		return err
 	}
@@ -68,12 +77,13 @@ func run(in, out string, n int) error {
 
 // annotate adds a sticky note with a reply, a link to the last page and a
 // link to a web page, beside the shapes.
-func annotate(p *sarekpdf.EditPage, last int) error {
+func annotate(p *sarekpdf.EditPage, last int, locked bool) error {
 	note, err := p.AddNote(sarekpdf.Note{
 		At:       model.Point{X: 600, Y: 50},
 		Author:   "Zoë",
 		Subject:  "Example",
 		Contents: "Sticky notes take text in any script:\nسلام · 你好 · Привет",
+		Locked:   locked,
 	})
 	if err != nil {
 		return err

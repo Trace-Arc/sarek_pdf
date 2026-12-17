@@ -208,10 +208,22 @@ func validName(s string) bool {
 	return true
 }
 
-// Save writes the edited document to w.
-func (e *Editor) Save(ctx context.Context, w io.Writer) error {
+// Save writes the edited document to w. The output is not encrypted
+// unless WithEncryption is given, whether or not the source was.
+func (e *Editor) Save(ctx context.Context, w io.Writer, opts ...SaveOption) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	var cfg saveConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
+	var enc *pdf.Encryptor
+	if cfg.enc != nil {
+		var err error
+		if enc, err = cfg.enc.encryptor(); err != nil {
+			return err
+		}
 	}
 	r := e.d.r
 	c := &copier{r: r, mapping: map[pdf.Ref]pdf.Ref{}, pages: map[pdf.Ref]pdf.Ref{}, next: 1,
@@ -221,6 +233,9 @@ func (e *Editor) Save(ctx context.Context, w io.Writer) error {
 		version = r.Version
 	}
 	cw := pdf.NewCompactWriter(w, version, c.alloc)
+	if enc != nil {
+		cw.Encrypt(enc)
+	}
 	catalog, root := c.alloc(), c.alloc()
 
 	if err := e.checkLinks(); err != nil {
@@ -266,6 +281,9 @@ func (e *Editor) Save(ctx context.Context, w io.Writer) error {
 			cat[k] = v
 		}
 	}
+	if enc != nil && version < "2.0" {
+		declareAES256(r, cat)
+	}
 	cw.Write(catalog, cat)
 	trailer := pdf.Dict{"Root": catalog}
 	if info := r.Info(); info != nil {
@@ -299,6 +317,21 @@ func (e *Editor) Save(ctx context.Context, w io.Writer) error {
 		}
 	}
 	return cw.Finish(trailer)
+}
+
+// declareAES256 declares, in a PDF 1.7 file's extensions dictionary
+// (ISO 32000-2 §7.12), the extension level that introduced AES-256 with
+// revision 6, so 1.7 readers recognise the security handler.
+func declareAES256(r *pdf.Reader, cat pdf.Dict) {
+	ext, _ := cat["Extensions"].(pdf.Dict)
+	if ext == nil {
+		ext = pdf.Dict{}
+	}
+	if adbe := r.Dict(ext["ADBE"]); adbe != nil && r.Int(adbe["ExtensionLevel"], 0) >= 8 {
+		return
+	}
+	ext["ADBE"] = pdf.Dict{"BaseVersion": pdf.Name("1.7"), "ExtensionLevel": pdf.Integer(8)}
+	cat["Extensions"] = ext
 }
 
 // removedAnnotations returns the annotations RemoveAnnotations selects,

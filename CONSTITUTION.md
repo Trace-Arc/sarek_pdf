@@ -116,7 +116,7 @@ The library must support:
   AES-256) when the password is known.
 - **Editing** into a new file (the source is never modified): removing
   annotations, adding notes (with replies) and links, drawing on existing
-  pages, appending pages. A rewrite
+  pages, appending pages, saving with AES-256 encryption and permissions. A rewrite
   reproduces everything it does not change exactly, down to the rendered
   pixel.
 - **PDF generation** from HTML and CSS: paged layout of text, inline
@@ -161,3 +161,4 @@ stable C ABI (`c-shared` build) with thin language bindings.
 | 2026-11-16 | 5       | Formula recognition in scanned images (opt-in engine, OCR-marked) | Project owner |
 | 2026-12-17 | 1, 2.7, 3.5–3.6, 4.7–4.8, 5 | PDF generation from HTML and CSS, and editing into a new file: specification-only implementation, round-trip accuracy, streaming and measured performance | Project owner |
 | 2026-12-17 | 5       | Editing: adding notes (with replies) and links | Project owner |
+| 2026-12-17 | 5       | Editing: saving with AES-256 encryption and permissions | Project owner |
