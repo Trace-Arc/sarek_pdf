@@ -390,10 +390,26 @@ func FuzzRenderPage(f *testing.F) {
 	f.Add("q 10 10 m 90 10 l 50 90 l h W* n 0 g 0 0 100 100 re f Q")
 	f.Add("/Sh sh")
 	f.Add("BI /W 2 /H 2 /CS /G /BPC 8 ID \x00\xff\xff\x00 EI")
+	f.Add("BT /F2 50 Tf 0 10 Td (AB) Tj /F3 50 Tf (\\300B) Tj /F4 50 Tf <000A0014> Tj ET")
+	f.Add("/Mul gs 1 0 0 rg 0 0 50 50 re f /Msk gs 0 0 1 rg 20 20 60 60 re f")
+	cff := stream("/Subtype /Type1C", string(testfont.CFF()))
+	t1 := stream("", string(testfont.Type1(false)))
+	cid := stream("/Subtype /CIDFontType0C", string(testfont.CIDCFF()))
 	f.Fuzz(func(t *testing.T, content string) {
-		pdf := onePage(100, 100, "/Font << /F1 5 0 R >> /Shading << /Sh 6 0 R >>", content,
+		pdf := onePage(100, 100, "/Font << /F1 5 0 R /F2 7 0 R /F3 8 0 R /F4 9 0 R >> /Shading << /Sh 6 0 R >> "+
+			"/ExtGState << /Mul << /BM /Multiply >> /Msk << /SMask << /S /Luminosity /G 15 0 R >> >> >>", content,
 			"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-			"<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [50 50 0 50 50 40] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>")
+			"<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [50 50 0 50 50 40] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>",
+			"<< /Type /Font /Subtype /Type1 /BaseFont /C /FontDescriptor 10 0 R >>",
+			"<< /Type /Font /Subtype /Type1 /BaseFont /T /FontDescriptor 11 0 R >>",
+			"<< /Type /Font /Subtype /Type0 /BaseFont /D /Encoding /Identity-H /DescendantFonts [12 0 R] >>",
+			"<< /Type /FontDescriptor /FontName /C /Flags 32 /FontFile3 13 0 R >>",
+			"<< /Type /FontDescriptor /FontName /T /Flags 32 /FontFile 14 0 R >>",
+			"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /D /FontDescriptor 16 0 R >>",
+			cff, t1,
+			stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100]", content),
+			"<< /Type /FontDescriptor /FontName /D /Flags 4 /FontFile3 17 0 R >>",
+			cid)
 		doc, err := sarekpdf.OpenBytes(pdf)
 		if err != nil {
 			return

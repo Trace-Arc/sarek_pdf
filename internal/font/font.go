@@ -279,6 +279,7 @@ func predefinedCMap(name string) *CMap {
 	}
 	c := IdentityCMap(strings.HasSuffix(name, "-V"))
 	c.identity = false
+	c.guessed = !strings.HasPrefix(name, "Identity")
 	c.Name = name
 	// UCS2/UTF16 CMaps use 2-byte codes equal to Unicode; others are mostly
 	// variable-width – approximate as 1 or 2 bytes using common lead bytes.
@@ -516,6 +517,11 @@ func IsMathFontName(name string) bool {
 	}
 	return strings.Contains(n, "math") && !strings.Contains(n, "mathilde")
 }
+
+// KnownCIDs reports whether the CIDs a composite font's codes select are
+// known: false when its encoding is a predefined CMap whose mappings are
+// not built in (the CJK CMaps other than Identity).
+func (f *Font) KnownCIDs() bool { return f.codeMap == nil || !f.codeMap.guessed }
 
 // Composite reports whether the font is a Type0 font.
 func (f *Font) Composite() bool { return f.composite }

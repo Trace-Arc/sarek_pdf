@@ -4,8 +4,11 @@
 package font
 
 import (
+	"fmt"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Encoding maps single-byte codes to runes (0 = undefined).
@@ -214,4 +217,25 @@ func GlyphToUnicode(name string) string {
 		}
 	}
 	return ""
+}
+
+var runeNames = sync.OnceValue(func() map[rune][]string {
+	m := make(map[rune][]string, len(glyphMap))
+	for name, r := range glyphMap {
+		m[r] = append(m[r], name)
+	}
+	for _, names := range m {
+		sort.Strings(names)
+	}
+	return m
+})
+
+// GlyphNames returns the glyph names that stand for r: the standard ones,
+// then "uniXXXX" and "uXXXX[XX]".
+func GlyphNames(r rune) []string {
+	names := append([]string(nil), runeNames()[r]...)
+	if r <= 0xFFFF {
+		names = append(names, fmt.Sprintf("uni%04X", r))
+	}
+	return append(names, fmt.Sprintf("u%04X", r))
 }

@@ -155,10 +155,13 @@ defer out.Close()
 err = img.WritePNG(out) // or img.Image() for an *image.RGBA
 ```
 
-Pages are drawn with exact-area anti-aliasing, in RGB on white. Fonts a PDF does not embed are
-drawn with the fonts given in `RenderOptions.Fonts` (sans-serif, serif and monospaced, in four
-styles), each glyph stretched to the width the PDF gives it; without them such text is left
-out. Large images are read a row at a time and averaged down to the size they are shown at, so
+Pages are drawn with exact-area anti-aliasing, in RGB on white. Text is drawn from the fonts
+a PDF embeds: TrueType, OpenType, CFF (name-keyed and CID-keyed), Type 1 (including multiple
+master instances) and Type 3. Fonts a PDF does not embed are drawn with the fonts given in
+`RenderOptions.Fonts` (sans-serif, serif and monospaced, in four styles), each glyph stretched
+to the width the PDF gives it; without them such text is left out. Blend modes and soft masks
+are applied. What a page has that cannot be drawn (an image in a format not decoded, text with
+no font to draw it) is listed in `PageImage.Omitted`. Large images are read a row at a time and averaged down to the size they are shown at, so
 a page costs about its own pixels in memory. Rendering pages of one document at once is safe.
 
 ### Python
@@ -390,10 +393,13 @@ Gemma and Llama models carry custom licenses and are not recommended under the c
   JPEG 2000 and JBIG2 scan images cannot be decoded for OCR yet (reported in `Page.OCR.Errors`).
 * The cgo llama.cpp engine is written against the 2025 llama.cpp C API and must be compiled
   against a pinned llama.cpp version.
-* Rendering draws fonts with TrueType outlines (glyf); fonts with CFF or Type 1 outlines are
-  drawn with the fallback fonts. Blend modes other than Normal and soft masks set in the
-  graphics state are not applied yet: the content is drawn as if they were absent. ICC-based
-  colours are converted through the profile's alternate colour space.
+* Rendering does not decode JPEG 2000 or JBIG2 images yet: they are left out of the page and
+  listed in `PageImage.Omitted`.
+  Transparency groups are drawn straight onto the page, not composited apart (which differs
+  only for knockout groups and groups with their own blend mode). Text in composite fonts
+  whose encoding is a predefined CJK CMap other than Identity (not shipped, as above) is drawn
+  from its Unicode text with the fallback fonts. ICC-based colours are converted through the
+  profile's alternate colour space, and CMYK without a profile.
 
 ## Development
 

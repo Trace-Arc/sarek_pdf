@@ -41,19 +41,20 @@ type Fallback struct {
 // MaxOperators bounds the work of one page, against hostile content.
 const MaxOperators = 50_000_000
 
-// Page renders page pg of r.
-func Page(ctx context.Context, r *pdf.Reader, fonts *font.Loader, pg pdf.Page, opts Options) (c *raster.Canvas, err error) {
+// Page renders page pg of r. omitted lists, once each and in the order
+// met, what the page has that could not be drawn.
+func Page(ctx context.Context, r *pdf.Reader, fonts *font.Loader, pg pdf.Page, opts Options) (c *raster.Canvas, omitted []string, err error) {
 	if opts.Scale <= 0 || math.IsNaN(opts.Scale) || math.IsInf(opts.Scale, 0) {
-		return nil, errors.New("render: invalid scale")
+		return nil, nil, errors.New("render: invalid scale")
 	}
 	m, w, h := content.PageMatrix(pg.CropBox, pg.Rotate)
 	cw, ch := int(math.Ceil(w*opts.Scale-0.001)), int(math.Ceil(h*opts.Scale-0.001))
 	if cw <= 0 || ch <= 0 || cw > 40000 || ch > 40000 || int64(cw)*int64(ch) > 400_000_000 {
-		return nil, fmt.Errorf("render: page of %dx%d pixels is too large", cw, ch)
+		return nil, nil, fmt.Errorf("render: page of %dx%d pixels is too large", cw, ch)
 	}
 	defer func() {
 		if p := recover(); p != nil {
-			c, err = nil, fmt.Errorf("render: internal error: %v", p)
+			c, omitted, err = nil, nil, fmt.Errorf("render: internal error: %v", p)
 		}
 	}()
 	rd := &renderer{ctx: ctx, r: r, fonts: fonts, opts: opts, glyphs: map[*font.Font]*glyphFont{},
@@ -68,9 +69,9 @@ func Page(ctx context.Context, r *pdf.Reader, fonts *font.Loader, pg pdf.Page, o
 		rd.annotations(pg)
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return rd.canvas, nil
+	return rd.canvas, rd.omitted, nil
 }
 
 // runPage runs the page's content streams one after another, as one
@@ -113,6 +114,8 @@ type gstate struct {
 	dash                 []float64
 	dashPhase            float64
 	fillAlpha, strokeAlp float64
+	blend                raster.BlendMode
+	smask                *raster.Mask // the soft mask, in device pixels
 	// Text state.
 	font                         *font.Font
 	size                         float64
@@ -151,14 +154,30 @@ type renderer struct {
 	textClip    raster.Path
 	textClipped bool
 
-	ops    []operand
-	steps  int
-	depth  int
-	active map[pdf.Ref]bool
-	glyphs map[*font.Font]*glyphFont
-	ocOff  map[pdf.Ref]bool
-	marked []bool // marked content: whether each open sequence hides
-	hidden int
+	ops     []operand
+	steps   int
+	depth   int
+	active  map[pdf.Ref]bool
+	glyphs  map[*font.Font]*glyphFont
+	ocOff   map[pdf.Ref]bool
+	marked  []bool // marked content: whether each open sequence hides
+	hidden  int
+	omitted []string
+	omits   map[string]bool
+	// The clip last combined with a soft mask, and the result.
+	masked struct {
+		in   raster.Clip
+		mask *raster.Mask
+		out  raster.Clip
+	}
+	// The soft mask last made, by the dictionary, CTM and area it was
+	// made for.
+	lastMask struct {
+		ref  pdf.Ref
+		ctm  raster.Matrix
+		area raster.Rect
+		m    *raster.Mask
+	}
 }
 
 type operand struct {
@@ -532,7 +551,7 @@ func (rd *renderer) fillPath(p *raster.Path, m raster.Matrix, evenOdd bool) {
 		return
 	}
 	cr, cg, cb := gs.fillCS.rgb(gs.fillC)
-	rd.canvas.Fill(&rd.rast, &rd.dev, rule, gs.clip, raster.Paint{R: cr, G: cg, B: cb, Alpha: gs.fillAlpha})
+	rd.fill(&rd.dev, rule, gs.clip, raster.Paint{R: cr, G: cg, B: cb, Alpha: gs.fillAlpha})
 }
 
 // strokePath strokes path (user space, transformed by m) with the
@@ -551,7 +570,7 @@ func (rd *renderer) strokePath(p *raster.Path, m raster.Matrix) {
 		return
 	}
 	cr, cg, cb := gs.strokeCS.rgb(gs.strokeC)
-	rd.canvas.Fill(&rd.rast, &rd.dev, raster.NonZero, gs.clip, raster.Paint{R: cr, G: cg, B: cb, Alpha: gs.strokeAlp})
+	rd.fill(&rd.dev, raster.NonZero, gs.clip, raster.Paint{R: cr, G: cg, B: cb, Alpha: gs.strokeAlp})
 }
 
 func (rd *renderer) extGState(res pdf.Dict) {
@@ -592,10 +611,161 @@ func (rd *renderer) extGState(res pdf.Dict) {
 	if v, ok := pdf.Num(r.Resolve(d["ca"])); ok {
 		gs.fillAlpha = clamp01(v)
 	}
+	switch v := r.Resolve(d["BM"]).(type) {
+	case pdf.Name:
+		if m, ok := raster.BlendModeNamed(string(v)); ok {
+			gs.blend = m
+		}
+	case pdf.Array:
+		// The first mode the reader knows.
+		for _, e := range v {
+			if m, ok := raster.BlendModeNamed(string(r.Name(e))); ok {
+				gs.blend = m
+				break
+			}
+		}
+	}
+	if o, ok := d["SMask"]; ok {
+		if sd := r.Dict(o); sd != nil {
+			gs.smask = rd.softMask(o, sd, res)
+		} else {
+			gs.smask = nil // None
+		}
+	}
 	if fa := r.Array(d["Font"]); len(fa) == 2 {
 		gs.font = rd.fonts.Get(fa[0])
 		gs.size = r.Num(fa[1], gs.size)
 	}
+}
+
+// omit records that something on the page could not be drawn.
+func (rd *renderer) omit(what string) {
+	if rd.omits[what] || len(rd.omitted) >= 64 {
+		return
+	}
+	if rd.omits == nil {
+		rd.omits = map[string]bool{}
+	}
+	rd.omits[what] = true
+	rd.omitted = append(rd.omitted, what)
+}
+
+// fill paints p through the graphics state's blend mode and soft mask.
+func (rd *renderer) fill(p *raster.Path, rule raster.FillRule, clip raster.Clip, paint raster.Paint) {
+	paint.Blend = rd.gs.blend
+	if m := rd.gs.smask; m != nil {
+		c := &rd.masked
+		if c.mask != m || c.in.Rect != clip.Rect || c.in.Mask != clip.Mask {
+			c.in, c.mask, c.out = clip, m, raster.WithMask(clip, m)
+		}
+		clip = c.out
+	}
+	rd.canvas.Fill(&rd.rast, p, rule, clip, paint)
+}
+
+// maxMaskPixels bounds the canvas a soft mask's group is drawn on; a
+// larger mask is drawn at a lower resolution and scaled up.
+const maxMaskPixels = 16 << 20
+
+// softMask makes the soft mask a graphics state's SMask dictionary d
+// sets (ISO 32000-2 §11.6.5.2): its group drawn in the current CTM, then
+// the luminosity or the opacity of every pixel.
+func (rd *renderer) softMask(o pdf.Object, d, res pdf.Dict) *raster.Mask {
+	r := rd.r
+	g := r.Stream(d["G"])
+	if g == nil || rd.depth >= 32 {
+		return nil
+	}
+	alpha := r.Name(d["S"]) == "Alpha"
+	area := rd.gs.clip.Rect.Intersect(rd.canvas.Bounds())
+	if m := rd.gs.clip.Mask; m != nil {
+		area = area.Intersect(m.R)
+	}
+	// Outside the group nothing is drawn: the mask there is the
+	// backdrop's, which is fully masking unless a luminosity mask has a
+	// backdrop other than black.
+	var bg [3]uint8
+	if !alpha {
+		if bc := r.Numbers(d["BC"]); len(bc) > 0 {
+			if cs := rd.colorSpaceOf(r.Dict(g.Dict["Group"])["CS"], res, 0); cs != nil && cs.n == len(bc) {
+				bg[0], bg[1], bg[2] = cs.rgb(bc)
+			}
+		}
+	}
+	gm := rd.gs.ctm
+	if v := r.Numbers(g.Dict["Matrix"]); len(v) == 6 {
+		gm = raster.Matrix{v[0], v[1], v[2], v[3], v[4], v[5]}.Mul(gm)
+	}
+	if bb := r.Numbers(g.Dict["BBox"]); len(bb) == 4 && bg == [3]uint8{} {
+		lo := raster.Point{X: math.Inf(1), Y: math.Inf(1)}
+		hi := raster.Point{X: math.Inf(-1), Y: math.Inf(-1)}
+		for _, p := range []raster.Point{{X: bb[0], Y: bb[1]}, {X: bb[2], Y: bb[1]}, {X: bb[2], Y: bb[3]}, {X: bb[0], Y: bb[3]}} {
+			q := gm.Apply(p)
+			lo.X, lo.Y = math.Min(lo.X, q.X), math.Min(lo.Y, q.Y)
+			hi.X, hi.Y = math.Max(hi.X, q.X), math.Max(hi.Y, q.Y)
+		}
+		if lo.X > -1e9 && hi.X < 1e9 && lo.Y > -1e9 && hi.Y < 1e9 {
+			area = area.Intersect(raster.Rect{X0: int(math.Floor(lo.X)), Y0: int(math.Floor(lo.Y)),
+				X1: int(math.Ceil(hi.X)), Y1: int(math.Ceil(hi.Y))})
+		}
+	}
+	if area.Empty() {
+		return &raster.Mask{}
+	}
+	// Pages often set the same soft mask again and again.
+	lm := &rd.lastMask
+	ref, isRef := o.(pdf.Ref)
+	if isRef && lm.m != nil && lm.ref == ref && lm.ctm == rd.gs.ctm && lm.area == area {
+		return lm.m
+	}
+	w, h := area.X1-area.X0, area.Y1-area.Y0
+	k := 1
+	for (w/k+1)*(h/k+1) > maxMaskPixels {
+		k++
+	}
+	sw, sh := (w+k-1)/k, (h+k-1)/k
+	sub := raster.NewCanvas(sw, sh, color.RGBA{bg[0], bg[1], bg[2], 255})
+	sub.Shape = alpha
+
+	savedCanvas, savedGS, savedStack := rd.canvas, rd.gs, len(rd.stack)
+	shift := raster.Matrix{1 / float64(k), 0, 0, 1 / float64(k), -float64(area.X0) / float64(k), -float64(area.Y0) / float64(k)}
+	rd.canvas = sub
+	rd.gs = newGState(savedGS.ctm.Mul(shift), sub.Bounds())
+	gref, _ := d["G"].(pdf.Ref)
+	rd.drawForm(g, gref, res, raster.Matrix{})
+	rd.canvas, rd.gs = savedCanvas, savedGS
+	rd.stack = rd.stack[:min(savedStack, len(rd.stack))]
+
+	var tr *function
+	if t := r.Resolve(d["TR"]); t != nil && r.Name(t) != "Identity" {
+		tr = rd.functionOf(t, 0)
+	}
+	var lut [256]byte
+	for v := range lut {
+		lut[v] = byte(v)
+		if tr != nil {
+			if out := tr.eval([]float64{float64(v) / 255}, 1); len(out) > 0 {
+				lut[v] = to8(out[0])
+			}
+		}
+	}
+	m := &raster.Mask{R: area, A: make([]byte, w*h)}
+	for y := 0; y < h; y++ {
+		srow := sub.Pix[3*(y/k)*sw:]
+		row := m.A[y*w : (y+1)*w]
+		for x := range row {
+			p := srow[3*(x/k) : 3*(x/k)+3]
+			v := p[0]
+			if !alpha {
+				v = byte((30*uint32(p[0]) + 59*uint32(p[1]) + 11*uint32(p[2]) + 50) / 100)
+			}
+			row[x] = lut[v]
+		}
+	}
+	if isRef {
+		lm.ref, lm.ctm, lm.area, lm.m = ref, rd.gs.ctm, area, m
+	}
+	return m
 }
 
 // ---- XObjects ----
