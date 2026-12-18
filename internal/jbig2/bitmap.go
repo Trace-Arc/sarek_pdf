@@ -6,10 +6,9 @@ import "errors"
 
 var (
 	errFormat = errors.New("jbig2: malformed data")
-	// ErrUnsupported is returned for valid data this decoder does not
-	// read: Huffman-coded symbol and text regions, and extended
-	// templates.
-	ErrUnsupported = errors.New("jbig2: unsupported coding")
+	// ErrUnsupported is returned for a page larger than the decoder is
+	// allowed to make.
+	ErrUnsupported = errors.New("jbig2: page too large")
 )
 
 // maxPixelsAll bounds one bitmap.

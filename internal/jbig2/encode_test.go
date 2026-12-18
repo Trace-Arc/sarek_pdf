@@ -192,6 +192,11 @@ func (e *mqEncoder) encodeID(d *idDecoder, v int) {
 // encodeGeneric codes bm with the generic procedure, matching
 // decodeGeneric.
 func (e *mqEncoder) encodeGeneric(bm *Bitmap, template int, at [4]point, tpgdon bool, cx []mq.Context) {
+	e.encodeGenericAT(bm, template, at[:], tpgdon, cx)
+}
+
+// encodeGenericAT codes bm with any template, its adaptive pixels at.
+func (e *mqEncoder) encodeGenericAT(bm *Bitmap, template int, at []point, tpgdon bool, cx []mq.Context) {
 	tmpl := genericTemplates[template]
 	ltp := 0
 	for y := 0; y < bm.H; y++ {
@@ -234,6 +239,13 @@ func (e *mqEncoder) encodeGeneric(bm *Bitmap, template int, at [4]point, tpgdon 
 
 // encodeRefine codes bm against ref with the refinement procedure.
 func (e *mqEncoder) encodeRefine(bm, ref *Bitmap, template, dx, dy int, at [2]point, cx []mq.Context) {
+	e.encodeRefineTP(bm, ref, template, dx, dy, at, false, cx)
+}
+
+// encodeRefineTP codes bm against ref, with typical prediction when
+// tpgron: a row is typical when every pixel whose reference
+// neighbourhood is uniform has the neighbourhood's value.
+func (e *mqEncoder) encodeRefineTP(bm, ref *Bitmap, template, dx, dy int, at [2]point, tpgron bool, cx []mq.Context) {
 	t := refineTemplates[template]
 	pick := func(q point) point {
 		if q.x == 100 {
@@ -241,8 +253,28 @@ func (e *mqEncoder) encodeRefine(bm, ref *Bitmap, template, dx, dy int, at [2]po
 		}
 		return q
 	}
+	sltp := 1 << 8
+	if template == 1 {
+		sltp = 1 << 7
+	}
+	ltp := 0
 	for y := 0; y < bm.H; y++ {
+		if tpgron {
+			typical := 1
+			for x := 0; x < bm.W; x++ {
+				if v, ok := uniform(ref, x-dx, y-dy); ok && v != bm.At(x, y) {
+					typical = 0
+				}
+			}
+			e.encode(&cx[sltp], typical^ltp)
+			ltp = typical
+		}
 		for x := 0; x < bm.W; x++ {
+			if ltp == 1 {
+				if _, ok := uniform(ref, x-dx, y-dy); ok {
+					continue
+				}
+			}
 			ctx := 0
 			for i, q := range t.cur {
 				p := pick(q)

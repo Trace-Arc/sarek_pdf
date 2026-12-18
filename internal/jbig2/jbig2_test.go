@@ -183,12 +183,38 @@ func TestRefinement(t *testing.T) {
 		want.compose(again, 30, 20, opReplace)
 		check(t, testCase{name: fmt.Sprintf("refine_t%d", tmpl), data: w.out, want: want})
 	}
-	// Typical prediction is reported rather than guessed at.
-	var w segWriter
-	w.add(segPageInfo, nil, pageInfo(10, 10, 0))
-	w.add(segRefineImm, nil, append(regionInfoBytes(10, 10, 0, 0, opOr), 3, 0xFF, 0xAC))
-	if _, err := Decode(w.out, nil, 1<<24); err != ErrUnsupported {
-		t.Errorf("TPGRON: %v", err)
+	// Typical prediction: a reference with flat areas and edges, and
+	// targets that keep or break the prediction.
+	ref := pattern(40, 24, 9)
+	for y := 6; y < 18; y++ {
+		for x := 0; x < 40; x++ {
+			ref.set(x, y, x/10%2)
+		}
+	}
+	for tmpl := 0; tmpl < 2; tmpl++ {
+		for _, flip := range []int{0, 3} {
+			target := pattern(40, 24, 9)
+			for y := 6; y < 18; y++ {
+				for x := 0; x < 40; x++ {
+					target.set(x, y, x/10%2)
+				}
+			}
+			for i := 0; i < flip; i++ {
+				target.set(15, 8+3*i, 1-target.At(15, 8+3*i)) // in a flat area: rows not typical
+			}
+			e := newEncoder()
+			at := [2]point{{-1, -1}, {-1, -1}}
+			e.encodeRefineTP(target, ref, tmpl, 0, 0, at, true, make([]mq.Context, refineContexts[tmpl]))
+			var w segWriter
+			w.add(segPageInfo, nil, pageInfo(40, 24, 0))
+			w.add(segGenericImm, nil, genericSegment(ref, 0, 0, opOr, 0, nominalAT[0], false))
+			seg := append(regionInfoBytes(40, 24, 0, 0, opReplace), byte(tmpl|2))
+			if tmpl == 0 {
+				seg = append(seg, atBytes(at[:])...)
+			}
+			w.add(segRefineImm, nil, append(seg, e.flush()...))
+			check(t, testCase{name: fmt.Sprintf("tpgr_t%d_%d", tmpl, flip), data: w.out, want: target})
+		}
 	}
 }
 
@@ -216,45 +242,91 @@ type textOpts struct {
 	refine     bool
 	rtemplate  int
 	rat        [2]point
+	stripT0    int // the initial strip value, negated
 }
 
-// encodeText codes the instances, and returns where each lands by the
-// placement rules of 6.4.5.
+// Fields of a text region, for textFields.value.
+const (
+	fDT = iota
+	fFS
+	fDS
+	fIT
+	fRDW
+	fRDH
+	fRDX
+	fRDY
+)
+
+// textFields codes the fields of a text region in one of the codings.
+type textFields interface {
+	value(field, v int, oob bool)
+	id(v int)
+	ri(r int)
+	// refinement codes the refinement fields and target against ref.
+	refinement(in instance, ref *Bitmap, o textOpts)
+}
+
+// arithFields codes text region fields arithmetically.
+type arithFields struct {
+	e    *mqEncoder
+	td   *textDecoders
+	grcx []mq.Context
+}
+
+func (a *arithFields) value(field, v int, oob bool) {
+	d := [...]*intDecoder{&a.td.iadt, &a.td.iafs, &a.td.iads, &a.td.iait,
+		&a.td.iardw, &a.td.iardh, &a.td.iardx, &a.td.iardy}[field]
+	a.e.encodeInt(d, v, oob)
+}
+
+func (a *arithFields) id(v int) { a.e.encodeID(a.td.iaid, v) }
+func (a *arithFields) ri(r int) { a.e.encodeInt(&a.td.iari, r, false) }
+
+func (a *arithFields) refinement(in instance, ref *Bitmap, o textOpts) {
+	for i, v := range [4]int{in.rdw, in.rdh, in.rdx, in.rdy} {
+		a.value(fRDW+i, v, false)
+	}
+	a.e.encodeRefine(in.target, ref, o.rtemplate, in.rdw>>1+in.rdx, in.rdh>>1+in.rdy, o.rat, a.grcx)
+}
+
+// encodeText codes the instances arithmetically, and draws where each
+// lands by the placement rules of 6.4.5.
 func encodeText(e *mqEncoder, td *textDecoders, grcx []mq.Context, o textOpts, syms []*Bitmap, insts []instance, page *Bitmap) {
-	e.encodeInt(&td.iadt, 0, false)
-	stript, firsts, curs := 0, 0, 0
+	writeText(&arithFields{e: e, td: td, grcx: grcx}, o, syms, insts, page)
+}
+
+// writeText codes the instances, and draws where each lands.
+func writeText(f textFields, o textOpts, syms []*Bitmap, insts []instance, page *Bitmap) {
+	f.value(fDT, o.stripT0, false)
+	stript, firsts, curs := -o.stripT0*o.strips, 0, 0
 	for i, in := range insts {
 		if in.strip {
 			if i > 0 {
-				e.encodeInt(&td.iads, 0, true)
+				f.value(fDS, 0, true)
 			}
-			e.encodeInt(&td.iadt, in.dt, false)
+			f.value(fDT, in.dt, false)
 			stript += in.dt * o.strips
-			e.encodeInt(&td.iafs, in.ds, false)
+			f.value(fFS, in.ds, false)
 			firsts += in.ds
 			curs = firsts
 		} else {
-			e.encodeInt(&td.iads, in.ds, false)
+			f.value(fDS, in.ds, false)
 			curs += in.ds + o.dsOffset
 		}
 		if o.strips != 1 {
-			e.encodeInt(&td.iait, in.curt, false)
+			f.value(fIT, in.curt, false)
 		}
 		t := stript + in.curt
-		e.encodeID(td.iaid, in.id)
+		f.id(in.id)
 		ib := syms[in.id]
 		if o.refine {
 			r := 0
 			if in.refine {
 				r = 1
 			}
-			e.encodeInt(&td.iari, r, false)
+			f.ri(r)
 			if in.refine {
-				e.encodeInt(&td.iardw, in.rdw, false)
-				e.encodeInt(&td.iardh, in.rdh, false)
-				e.encodeInt(&td.iardx, in.rdx, false)
-				e.encodeInt(&td.iardy, in.rdy, false)
-				e.encodeRefine(in.target, ib, o.rtemplate, in.rdw>>1+in.rdx, in.rdh>>1+in.rdy, o.rat, grcx)
+				f.refinement(in, ib, o)
 				ib = in.target
 			}
 		}
@@ -283,7 +355,7 @@ func encodeText(e *mqEncoder, td *textDecoders, grcx []mq.Context, o textOpts, s
 			curs += hi - 1
 		}
 	}
-	e.encodeInt(&td.iads, 0, true)
+	f.value(fDS, 0, true)
 }
 
 // symbolDictSegment codes symbols as one height class each, generic
@@ -609,17 +681,20 @@ func TestRejects(t *testing.T) {
 			t.Errorf("% x: decoded", b)
 		}
 	}
-	// Huffman-coded text is reported, not guessed at.
+	// A page larger than allowed is reported as such.
 	var w segWriter
-	w.add(segPageInfo, nil, pageInfo(10, 10, 0))
-	sd := binary.BigEndian.AppendUint16(nil, 1)
-	w.add(segSymbolDict, nil, append(sd, make([]byte, 8)...))
-	if _, err := Decode(w.out, nil, 1<<24); err != ErrUnsupported {
-		t.Errorf("Huffman dictionary: %v", err)
+	w.add(segPageInfo, nil, pageInfo(4000, 4000, 0))
+	if _, err := Decode(w.out, nil, 1<<20); err != ErrUnsupported {
+		t.Errorf("large page: %v", err)
 	}
 }
 
 func FuzzJBIG2(f *testing.F) {
+	huff, _ := huffmanAggregate()
+	f.Add(huff)
+	if text, _, err := huffmanText(); err == nil {
+		f.Add(text)
+	}
 	var w segWriter
 	w.add(segPageInfo, nil, pageInfo(30, 20, 0))
 	w.add(segGenericImm, nil, genericSegment(pattern(30, 20, 1), 0, 0, opOr, 0, nominalAT[0], true))
@@ -679,4 +754,94 @@ func TestGlobals(t *testing.T) {
 			t.Errorf("testdata/%s is out of date", f.name)
 		}
 	}
+}
+
+func TestExtendedTemplate(t *testing.T) {
+	moved := [12]point{{-3, 0}, {1, -2}, {-2, -1}, {-1, -2}, {2, -3}, {4, -1},
+		{-5, 0}, {-4, 0}, {2, -2}, {3, -1}, {-2, -2}, {-6, -2}}
+	for i, at := range [][12]point{nominalExtAT, moved} {
+		for _, tpgdon := range []bool{false, true} {
+			bm := pattern(70, 33, int64(20+i))
+			for x := 0; x < 70; x++ {
+				bm.set(x, 10, bm.At(x, 9)) // a typical row
+			}
+			e := newEncoder()
+			e.encodeGenericAT(bm, templateExt, at[:], tpgdon, make([]mq.Context, 1<<16))
+			flags := byte(0x10)
+			if tpgdon {
+				flags |= 8
+			}
+			var w segWriter
+			w.add(segPageInfo, nil, pageInfo(70, 33, 0))
+			seg := append(regionInfoBytes(70, 33, 0, 0, opOr), flags)
+			seg = append(seg, atBytes(at[:])...)
+			w.add(segGenericImm, nil, append(seg, e.flush()...))
+			check(t, testCase{name: fmt.Sprintf("ext_%d_%v", i, tpgdon), data: w.out, want: bm})
+		}
+	}
+}
+
+func TestExportList(t *testing.T) {
+	syms := []*Bitmap{pattern(5, 6, 1), pattern(4, 6, 2)}
+	// Data that ends where the export list starts: the dictionary
+	// exports what it defines.
+	e := newEncoder()
+	var iadh, iadw intDecoder
+	cx := make([]mq.Context, 1<<16)
+	e.encodeInt(&iadh, 6, false)
+	prev := 0
+	for _, s := range syms {
+		e.encodeInt(&iadw, s.W-prev, false)
+		prev = s.W
+		e.encodeGeneric(s, 0, nominalAT[0], false, cx)
+	}
+	e.encodeInt(&iadw, 0, true)
+	b := binary.BigEndian.AppendUint16(nil, 0)
+	b = append(b, atBytes(nominalAT[0][:])...)
+	b = binary.BigEndian.AppendUint32(b, 2)
+	b = binary.BigEndian.AppendUint32(b, 2)
+	s := &segment{data: append(b, e.flush()...)}
+	d := &decoder{byNum: map[int]*segment{}}
+	if err := d.symbolDict(s); err != nil || len(s.syms) != 2 {
+		t.Fatalf("no export list: %v, %d symbols", err, len(s.syms))
+	}
+	// Export runs that never move on end in an error, not a loop.
+	var iaex intDecoder
+	iadh, iadw, cx = intDecoder{}, intDecoder{}, make([]mq.Context, 1<<16)
+	e = newEncoder()
+	e.encodeInt(&iadh, 6, false)
+	prev = 0
+	for _, s := range syms {
+		e.encodeInt(&iadw, s.W-prev, false)
+		prev = s.W
+		e.encodeGeneric(s, 0, nominalAT[0], false, cx)
+	}
+	e.encodeInt(&iadw, 0, true)
+	for i := 0; i < 1000; i++ {
+		e.encodeInt(&iaex, 0, false)
+	}
+	binary.BigEndian.PutUint32(b[10:], 1) // one exported: no fallback
+	s = &segment{data: append(b, e.flush()...)}
+	if err := d.symbolDict(s); err == nil {
+		t.Error("endless export runs accepted")
+	}
+}
+
+func TestRegionWithoutDictionary(t *testing.T) {
+	// A text region that names no dictionary draws with the ones decoded
+	// before it.
+	syms := []*Bitmap{pattern(5, 6, 1), pattern(4, 6, 2)}
+	var w segWriter
+	w.add(segPageInfo, nil, pageInfo(30, 20, 0))
+	w.add(segSymbolDict, nil, symbolDictSegment(syms, []bool{true, true}))
+	e := newEncoder()
+	td := &textDecoders{iaid: newIDDecoder(1)}
+	region, _ := newBitmap(30, 20)
+	encodeText(e, td, nil, textOpts{strips: 1, corner: cornerTopLeft}, syms,
+		[]instance{{strip: true, dt: 2, ds: 1, id: 1}, {ds: 3, id: 0}}, region)
+	seg := append(regionInfoBytes(30, 20, 0, 0, opOr), 0, 0)
+	binary.BigEndian.PutUint16(seg[17:], uint16(cornerTopLeft<<4))
+	seg = binary.BigEndian.AppendUint32(seg, 2)
+	w.add(segTextImm, nil, append(seg, e.flush()...))
+	check(t, testCase{name: "no_dictionary", data: w.out, want: region})
 }

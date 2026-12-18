@@ -16,19 +16,31 @@ type genericParams struct {
 	template int
 	tpgdon   bool
 	at       [4]point
+	extAT    [12]point // the adaptive pixels of templateExt
 	skip     *Bitmap
 }
 
+// templateExt is template 0 with twelve adaptive pixels (EXTTEMPLATE,
+// Figure 3(b)).
+const templateExt = 4
+
 // Template pixels of each generic template in context bit order, the
 // adaptive pixels standing for -1 (6.2.5.3). Bit 0 is the first entry.
-var genericTemplates = [4][]point{
+var genericTemplates = [5][]point{
 	{{-1, 0}, {-2, 0}, {-3, 0}, {-4, 0}, {100, 0}, {2, -1}, {1, -1}, {0, -1}, {-1, -1}, {-2, -1},
 		{100, 1}, {100, 2}, {1, -2}, {0, -2}, {-1, -2}, {100, 3}},
 	{{-1, 0}, {-2, 0}, {-3, 0}, {100, 0}, {2, -1}, {1, -1}, {0, -1}, {-1, -1}, {-2, -1},
 		{2, -2}, {1, -2}, {0, -2}, {-1, -2}},
 	{{-1, 0}, {-2, 0}, {100, 0}, {1, -1}, {0, -1}, {-1, -1}, {-2, -1}, {1, -2}, {0, -2}, {-1, -2}},
 	{{-1, 0}, {-2, 0}, {-3, 0}, {-4, 0}, {100, 0}, {1, -1}, {0, -1}, {-1, -1}, {-2, -1}, {-3, -1}},
+	{{-1, 0}, {-1, -1}, {0, -1}, {1, -1}, {100, 0}, {100, 1}, {100, 2}, {100, 3}, {100, 4}, {100, 5},
+		{100, 6}, {100, 7}, {100, 8}, {100, 9}, {100, 10}, {100, 11}},
 }
+
+// nominalExtAT are the nominal positions of templateExt's adaptive
+// pixels (Table 5).
+var nominalExtAT = [12]point{{-2, 0}, {0, -2}, {-2, -1}, {-1, -2}, {1, -2}, {2, -1},
+	{-3, 0}, {-4, 0}, {2, -2}, {3, -1}, {-2, -2}, {-3, -1}}
 
 // nominalAT are the default adaptive pixel positions of each template.
 var nominalAT = [4][4]point{
@@ -40,10 +52,30 @@ var nominalAT = [4][4]point{
 
 // sltpContext is the context the typical prediction bit is decoded in
 // (6.2.5.7).
-var sltpContext = [4]int{0x9B25, 0x0795, 0x00E5, 0x0195}
+var sltpContext = [5]int{0x9B25, 0x0795, 0x00E5, 0x0195, extSLTP()}
+
+// extSLTP is templateExt's typical prediction context: template 0's,
+// whose pixels at their nominal places are the same ones (6.2.5.7).
+func extSLTP() int {
+	v := map[point]int{}
+	for i, t := range genericTemplates[0] {
+		if t.x == 100 {
+			t = nominalAT[0][t.y]
+		}
+		v[t] = 0x9B25 >> uint(i) & 1
+	}
+	ctx := 0
+	for i, t := range genericTemplates[templateExt] {
+		if t.x == 100 {
+			t = nominalExtAT[t.y]
+		}
+		ctx |= v[t] << uint(i)
+	}
+	return ctx
+}
 
 // genericContexts is the number of contexts of each template.
-var genericContexts = [4]int{1 << 16, 1 << 13, 1 << 10, 1 << 10}
+var genericContexts = [5]int{1 << 16, 1 << 13, 1 << 10, 1 << 10, 1 << 16}
 
 // decodeGeneric runs the generic region decoding procedure (6.2.5) with
 // arithmetic decoder dec and contexts cx.
@@ -58,10 +90,14 @@ func decodeGeneric(p *genericParams, dec *mq.Decoder, cx []mq.Context) (*Bitmap,
 	}
 	tmpl := genericTemplates[p.template]
 	type tp struct{ dx, dy int }
+	at := p.at[:]
+	if p.template == templateExt {
+		at = p.extAT[:]
+	}
 	pts := make([]tp, len(tmpl))
 	for i, t := range tmpl {
 		if t.x == 100 {
-			pts[i] = tp{p.at[t.y].x, p.at[t.y].y}
+			pts[i] = tp{at[t.y].x, at[t.y].y}
 		} else {
 			pts[i] = tp{t.x, t.y}
 		}
@@ -179,6 +215,7 @@ type refineParams struct {
 	ref      *Bitmap
 	dx, dy   int
 	at       [2]point
+	tpgron   bool
 }
 
 // Refinement template pixels: offsets in the bitmap being decoded, then
@@ -194,7 +231,7 @@ var refineTemplates = [2]struct{ cur, ref []point }{
 var refineContexts = [2]int{1 << 13, 1 << 10}
 
 // decodeRefine runs the generic refinement region decoding procedure
-// (6.3.5) without typical prediction.
+// (6.3.5.6).
 func decodeRefine(p *refineParams, dec *mq.Decoder, cx []mq.Context) (*Bitmap, error) {
 	b, err := newBitmap(p.w, p.h)
 	if err != nil {
@@ -224,12 +261,46 @@ func decodeRefine(p *refineParams, dec *mq.Decoder, cx []mq.Context) (*Bitmap, e
 		}
 		return ctx
 	}
+	// Typical prediction's row bit is coded in the context where only
+	// the reference pixel under the one decoded is 1 (Figures 14, 15).
+	sltp := 0
+	for i, q := range t.ref {
+		if q == (point{}) {
+			sltp = 1 << uint(len(t.cur)+i)
+		}
+	}
+	ltp := 0
 	for y := 0; y < p.h; y++ {
+		if p.tpgron {
+			ltp ^= dec.Decode(&cx[sltp])
+		}
 		for x := 0; x < p.w; x++ {
+			if ltp == 1 {
+				// A pixel whose 3 by 3 reference neighbourhood is all one
+				// value takes that value (Figure 16).
+				if v, ok := uniform(p.ref, x-p.dx, y-p.dy); ok {
+					b.set(x, y, v)
+					continue
+				}
+			}
 			if dec.Decode(&cx[context(x, y)]) == 1 {
 				b.set(x, y, 1)
 			}
 		}
 	}
 	return b, nil
+}
+
+// uniform reports whether the 3 by 3 pixels of b centred on (x, y) all
+// have one value, and which.
+func uniform(b *Bitmap, x, y int) (int, bool) {
+	v := b.At(x, y)
+	for dy := -1; dy <= 1; dy++ {
+		for dx := -1; dx <= 1; dx++ {
+			if b.At(x+dx, y+dy) != v {
+				return 0, false
+			}
+		}
+	}
+	return v, true
 }
