@@ -137,6 +137,30 @@ Images go in a flow with `f.Image(parent, img, style, width, height)` (`img` fro
 same content to an existing PDF being edited. A complete example, with page numbers,
 photographs and an Arabic paragraph, is in `examples/flow`.
 
+#### Rendering pages to images
+
+```go
+doc, _ := sarekpdf.Open("drawing.pdf")
+img, err := doc.RenderPage(ctx, 1, sarekpdf.RenderOptions{
+	Scale:        4,    // pixels per point: 288 dpi
+	MaxPixels:    8000, // the longest side, the scale reduced to fit
+	MinLineWidth: 1.5,  // hairlines stay visible on large sheets
+	Annotations:  true,
+})
+if err != nil {
+	return err
+}
+out, _ := os.Create("page-1.png")
+defer out.Close()
+err = img.WritePNG(out) // or img.Image() for an *image.RGBA
+```
+
+Pages are drawn with exact-area anti-aliasing, in RGB on white. Fonts a PDF does not embed are
+drawn with the fonts given in `RenderOptions.Fonts` (sans-serif, serif and monospaced, in four
+styles), each glyph stretched to the width the PDF gives it; without them such text is left
+out. Large images are read a row at a time and averaged down to the size they are shown at, so
+a page costs about its own pixels in memory. Rendering pages of one document at once is safe.
+
 ### Python
 
 Build the native library once (needs Go 1.22+ and a C compiler). The binding itself
@@ -366,6 +390,10 @@ Gemma and Llama models carry custom licenses and are not recommended under the c
   JPEG 2000 and JBIG2 scan images cannot be decoded for OCR yet (reported in `Page.OCR.Errors`).
 * The cgo llama.cpp engine is written against the 2025 llama.cpp C API and must be compiled
   against a pinned llama.cpp version.
+* Rendering draws fonts with TrueType outlines (glyf); fonts with CFF or Type 1 outlines are
+  drawn with the fallback fonts. Blend modes other than Normal and soft masks set in the
+  graphics state are not applied yet: the content is drawn as if they were absent. ICC-based
+  colours are converted through the profile's alternate colour space.
 
 ## Development
 

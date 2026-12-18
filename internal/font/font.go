@@ -44,7 +44,12 @@ type Font struct {
 	cidUni     func(cid uint32) string // from the embedded font program
 	collection map[uint32]rune         // from a user-supplied CID map
 	uniCache   sync.Map                // composite code -> string
+	dict       pdf.Dict                // the font dictionary
 }
+
+// Dict returns the font dictionary the font was loaded from (nil for
+// an unknown font).
+func (f *Font) Dict() pdf.Dict { return f.dict }
 
 // Glyph is one decoded character code.
 type Glyph struct {
@@ -58,6 +63,9 @@ type Glyph struct {
 	// another glyph stands for, such as the dots of an Arabic letter drawn
 	// apart. It is not an unknown character.
 	NoText bool
+	// CID is the character ID of a composite font's code (the code itself
+	// for a simple font), which selects the glyph to draw.
+	CID uint32
 }
 
 // Loader caches fonts per document (keyed by reference).
@@ -108,6 +116,7 @@ func load(r *pdf.Reader, d pdf.Dict, cidMaps map[string]map[uint32]rune) *Font {
 		f.initSimple(r, nil, nil, "")
 		return f
 	}
+	f.dict = d
 	subtype := r.Name(d["Subtype"])
 	base := string(r.Name(d["BaseFont"]))
 	if i := strings.IndexByte(base, '+'); i == 6 {
@@ -517,7 +526,7 @@ func (f *Font) Decode(s []byte, fn func(g Glyph)) {
 		for _, c := range s {
 			fn(Glyph{
 				Code: uint32(c), Bytes: 1, Text: f.simpleText[c],
-				Width: f.widths[c] * f.matrixXX, Space: c == 32,
+				Width: f.widths[c] * f.matrixXX, Space: c == 32, CID: uint32(c),
 			})
 		}
 		return
@@ -534,7 +543,7 @@ func (f *Font) Decode(s []byte, fn func(g Glyph)) {
 		if none {
 			t = ""
 		}
-		fn(Glyph{Code: code, Bytes: n, Text: t, NoText: none, Width: w * 0.001, Space: n == 1 && code == 32})
+		fn(Glyph{Code: code, Bytes: n, Text: t, NoText: none, Width: w * 0.001, Space: n == 1 && code == 32, CID: cid})
 		s = s[n:]
 	}
 }
