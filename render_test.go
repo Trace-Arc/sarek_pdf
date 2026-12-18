@@ -96,7 +96,7 @@ func near(t *testing.T, what string, got, want, tol float64) {
 
 // boxFont is a font whose glyph for "A" is the rectangle (100, 0)-(400,
 // 700) in a 1000-unit em, and whose "B" is a composite of two "A"s.
-func boxFont(t *testing.T) *sarekpdf.Font {
+func boxFont(t testing.TB) *sarekpdf.Font {
 	t.Helper()
 	f, err := sarekpdf.LoadFont(testfont.Build(testfont.Font{Name: "Box", Glyphs: []testfont.Glyph{
 		{Runes: []rune{'A'}, Advance: 500, Box: &[4]int{100, 0, 400, 700}},
@@ -281,6 +281,28 @@ func TestRenderFallbackFont(t *testing.T) {
 	}
 }
 
+func TestRenderFontWithoutWidths(t *testing.T) {
+	// A font not embedded that no width is known for advances by the
+	// fallback program's widths (500 units for A).
+	pdf := onePage(200, 100, "/Font << /F1 5 0 R >>", "BT /F1 20 Tf 0 0 1 rg 10 20 Td (AAA) Tj ET",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /CustomSans /Encoding /WinAnsiEncoding >>")
+	fonts := &sarekpdf.FallbackFonts{}
+	fonts.Sans[0] = boxFont(t)
+	m := render(t, pdf, sarekpdf.RenderOptions{Scale: 1, Fonts: fonts})
+	var starts []int
+	for x, in := 0, false; x < 200; x++ {
+		c := m.RGBAAt(x, 75)
+		blue := c.B > 200 && c.R < 60
+		if blue && !in {
+			starts = append(starts, x)
+		}
+		in = blue
+	}
+	if len(starts) != 3 || starts[1]-starts[0] != 10 || starts[2]-starts[1] != 10 {
+		t.Errorf("glyphs start at %v, want 10 points apart", starts)
+	}
+}
+
 func TestRenderType3Font(t *testing.T) {
 	pdf := onePage(100, 100, "/Font << /T3 5 0 R >>", "BT 1 0 0 rg /T3 20 Tf 10 10 Td (aa) Tj ET",
 		"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] "+
@@ -395,6 +417,7 @@ func FuzzRenderPage(f *testing.F) {
 	f.Add("/Mul gs 1 0 0 rg 0 0 50 50 re f /Msk gs 0 0 1 rg 20 20 60 60 re f")
 	f.Add("q 50 0 0 40 0 0 cm /J Do Q q 1 0 0 rg 48 0 0 24 10 50 cm /B Do Q")
 	f.Add("/H gs /GK Do /Mul gs /GI Do 1 0 0 rg 0 0 50 50 re f")
+	f.Add("1 0 0 0 k 0 0 99 99 re f /OPs gs 0 1 0 0 k 9 9 50 50 re f /Sep cs 0.5 scn 20 20 9 9 re f /M Do")
 	jpx, _ := os.ReadFile("internal/jpx/testdata/rpcl.j2k")
 	jb, _ := os.ReadFile("internal/jbig2/testdata/page.jb2")
 	jbg, _ := os.ReadFile("internal/jbig2/testdata/globals.jb2")
@@ -403,8 +426,9 @@ func FuzzRenderPage(f *testing.F) {
 	cid := stream("/Subtype /CIDFontType0C", string(testfont.CIDCFF()))
 	f.Fuzz(func(t *testing.T, content string) {
 		pdf := onePage(100, 100, "/Font << /F1 5 0 R /F2 7 0 R /F3 8 0 R /F4 9 0 R >> /Shading << /Sh 6 0 R >> "+
-			"/XObject << /J 18 0 R /B 19 0 R /GK 21 0 R /GI 22 0 R >> "+
-			"/ExtGState << /Mul << /BM /Multiply >> /H << /ca 0.5 >> /Msk << /SMask << /S /Luminosity /G 15 0 R >> >> >>", content,
+			"/XObject << /J 18 0 R /B 19 0 R /GK 21 0 R /GI 22 0 R /M 23 0 R >> "+
+			"/ColorSpace << /Sep [/Separation /Black /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>] >> "+
+			"/ExtGState << /Mul << /BM /Multiply >> /H << /ca 0.5 >> /Msk << /SMask << /S /Luminosity /G 15 0 R >> >> /OPs << /OP true /OPM 1 >> >>", content,
 			"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
 			"<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [50 50 0 50 50 40] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>",
 			"<< /Type /Font /Subtype /Type1 /BaseFont /C /FontDescriptor 10 0 R >>",
@@ -421,13 +445,42 @@ func FuzzRenderPage(f *testing.F) {
 			stream("/Type /XObject /Subtype /Image /Width 48 /Height 24 /ImageMask true /Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 20 0 R >>", string(jb)),
 			stream("", string(jbg)),
 			stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /K true >>", content),
-			stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /I true >>", content))
+			stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /I true >>", content),
+			stream("/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 24 0 R", "\xff\x80\x80\x10\x20\x30"),
+			stream("/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Matte [1 1 1]", "\x80\x01"))
 		doc, err := sarekpdf.OpenBytes(pdf)
 		if err != nil {
 			return
 		}
 		// Hostile content may fail to draw, but must never crash.
-		if _, err := doc.RenderPage(context.Background(), 1, sarekpdf.RenderOptions{Scale: 1}); err != nil && strings.Contains(err.Error(), "internal error") {
+		if _, err := doc.RenderPage(context.Background(), 1, sarekpdf.RenderOptions{Scale: 1, Overprint: sarekpdf.OverprintOn}); err != nil && strings.Contains(err.Error(), "internal error") {
+			t.Fatal(err)
+		}
+	})
+}
+
+func FuzzRenderForm(f *testing.F) {
+	for _, w := range []string{
+		"/FT /Tx /Rect [10 10 110 40] /V (AAA) /DA (/Helv 0 Tf 0 0 1 rg) /MK << /BC [0 0 1] /BG [1 1 0] /R 90 >>",
+		"/FT /Tx /Ff 4096 /Rect [10 10 110 90] /V (A B AAAAAAAAAAAAAAAAAAAAAAAA\rB) /DA (/Helv 0 Tf 0 g) /Q 2",
+		"/FT /Tx /Ff 16777216 /MaxLen 4 /Rect [10 10 110 40] /V (ABAB) /DA (/Helv 12 Tf 0 g) /MK << /BC [0] >> /BS << /S /D /D [2 1] >>",
+		"/FT /Ch /Rect [10 10 110 90] /Opt [(A) [(b) (B)]] /V (b) /TI 1 /I [0 1] /DA (/Helv 9 Tf 0 g)",
+		"/FT /Btn /Ff 32768 /Rect [10 10 30 30] /AS /On /MK << /CA (H) >> /DA (/ZaDb 0 Tf 1 0 0 rg)",
+		"/FT /Btn /Ff 65536 /Rect [10 10 90 40] /MK << /CA (Go) /BG [0.5] >> /DA (/Helv 0 Tf 0 g)",
+	} {
+		f.Add(w, false)
+	}
+	f.Add("/FT /Tx /Rect [10 10 110 40] /V (AB) /DA (/Helv 9 Tf 0 g) /AP << /N 7 0 R >>", true)
+	fonts := &sarekpdf.FallbackFonts{}
+	fonts.Sans[0] = boxFont(f)
+	f.Fuzz(func(t *testing.T, widget string, need bool) {
+		ap := stream("/Type /XObject /Subtype /Form /BBox [0 0 100 30]", "0 g 0 0 100 30 re S /Tx BMC BT ET EMC")
+		pdf := formPDF(fmt.Sprintf("/NeedAppearances %v", need), []string{"<< /Type /Annot /Subtype /Widget /F 4 " + widget + " >>"}, ap)
+		doc, err := sarekpdf.OpenBytes(pdf)
+		if err != nil {
+			return
+		}
+		if _, err := doc.RenderPage(context.Background(), 1, sarekpdf.RenderOptions{Scale: 1, Annotations: true, Fonts: fonts}); err != nil && strings.Contains(err.Error(), "internal error") {
 			t.Fatal(err)
 		}
 	})

@@ -15,6 +15,9 @@ type Page struct {
 	MediaBox  [4]float64 // llx, lly, urx, ury (normalised)
 	CropBox   [4]float64
 	Rotate    int // 0, 90, 180, 270
+	// UserUnit is the size of a unit of the page's coordinates in
+	// points (§8.3.2.3); 1 but on pages larger than 200 inches a side.
+	UserUnit float64
 }
 
 // Pages walks the page tree and returns all pages in order.
@@ -71,6 +74,10 @@ func (r *Reader) Pages() ([]Page, error) {
 	return pages, nil
 }
 
+// maxUserUnit bounds UserUnit: a unit of 75,000 points makes a page side
+// of up to about 23 km, beyond any real drawing.
+const maxUserUnit = 75000
+
 func (r *Reader) makePage(ref Ref, d, inh Dict) Page {
 	p := Page{Ref: ref, Dict: d, Resources: r.Dict(inh["Resources"])}
 	p.MediaBox = r.box(inh["MediaBox"], [4]float64{0, 0, 612, 792})
@@ -88,6 +95,10 @@ func (r *Reader) makePage(ref Ref, d, inh Dict) Page {
 		rot += 360
 	}
 	p.Rotate = rot / 90 * 90
+	p.UserUnit = 1
+	if u, ok := Num(r.Resolve(d["UserUnit"])); ok && u > 0 && u <= maxUserUnit {
+		p.UserUnit = u
+	}
 	return p
 }
 

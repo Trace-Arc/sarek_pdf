@@ -44,7 +44,9 @@ type Font struct {
 	cidUni     func(cid uint32) string // from the embedded font program
 	collection map[uint32]rune         // from a user-supplied CID map
 	uniCache   sync.Map                // composite code -> string
-	dict       pdf.Dict                // the font dictionary
+	encOnce    sync.Once
+	enc        map[rune]encoded // text -> code, for Encode
+	dict       pdf.Dict         // the font dictionary
 }
 
 // Dict returns the font dictionary the font was loaded from (nil for
@@ -66,6 +68,10 @@ type Glyph struct {
 	// CID is the character ID of a composite font's code (the code itself
 	// for a simple font), which selects the glyph to draw.
 	CID uint32
+	// NoWidth is set when nothing gives the glyph a width: not the font's
+	// Widths, its MissingWidth or the standard fonts' widths. Its width is
+	// then the program's own.
+	NoWidth bool
 }
 
 // Loader caches fonts per document (keyed by reference).
@@ -533,6 +539,7 @@ func (f *Font) Decode(s []byte, fn func(g Glyph)) {
 			fn(Glyph{
 				Code: uint32(c), Bytes: 1, Text: f.simpleText[c],
 				Width: f.widths[c] * f.matrixXX, Space: c == 32, CID: uint32(c),
+				NoWidth: f.widths[c] == 0 && !f.hasWidth[c] && !f.type3,
 			})
 		}
 		return
@@ -586,6 +593,55 @@ func (f *Font) compositeText(code uint32, n int, cid uint32) string {
 // noText is the cached text of a code the ToUnicode map gives no text;
 // Decode reports it as NoText with empty Text.
 const noText = "\x00none"
+
+// Encode returns the codes that show text in the font, and the
+// characters it has no code for, which are left out. A simple font's
+// codes come from its encoding; a composite font's from its ToUnicode
+// map.
+func (f *Font) Encode(text string) ([]byte, []rune) {
+	f.encOnce.Do(f.buildEncoder)
+	var out []byte
+	var missing []rune
+	for _, r := range text {
+		c, ok := f.enc[r]
+		if !ok {
+			missing = append(missing, r)
+			continue
+		}
+		for i := c.n - 1; i >= 0; i-- {
+			out = append(out, byte(c.code>>(8*uint(i))))
+		}
+	}
+	return out, missing
+}
+
+// encoded is a character's code in a font.
+type encoded struct {
+	code uint32
+	n    int
+}
+
+func (f *Font) buildEncoder() {
+	f.enc = map[rune]encoded{}
+	add := func(code uint32, n int, text string) {
+		rs := []rune(text)
+		if len(rs) != 1 {
+			return
+		}
+		if _, ok := f.enc[rs[0]]; !ok {
+			f.enc[rs[0]] = encoded{code, n}
+		}
+	}
+	if !f.composite {
+		for c := 0; c < 256; c++ {
+			add(uint32(c), 1, f.simpleText[c])
+		}
+		return
+	}
+	if f.toUnicode != nil {
+		f.toUnicode.each(add)
+	}
+}
 
 // HasUnicode reports whether the font has any reliable text mapping.
 func (f *Font) HasUnicode() bool {

@@ -15,6 +15,7 @@ type colorSpace struct {
 	hival   int
 	tint    *function // Separation, DeviceN
 	none    bool      // Separation /None: paints nothing
+	names   []string  // Separation, DeviceN: the colourants
 	white   [3]float64
 	pattern bool
 }
@@ -210,7 +211,8 @@ func (rd *renderer) colorSpaceOf(o pdf.Object, res pdf.Dict, depth int) *colorSp
 		if len(a) < 4 {
 			return deviceGray
 		}
-		cs := &colorSpace{n: 1, kind: csTint, base: rd.colorSpaceOf(a[2], res, depth+1), tint: rd.functionOf(a[3], 0)}
+		cs := &colorSpace{n: 1, kind: csTint, base: rd.colorSpaceOf(a[2], res, depth+1), tint: rd.functionOf(a[3], 0),
+			names: []string{string(r.Name(a[1]))}}
 		switch r.Name(a[1]) {
 		case "None":
 			cs.none = true
@@ -222,8 +224,12 @@ func (rd *renderer) colorSpaceOf(o pdf.Object, res pdf.Dict, depth int) *colorSp
 		if len(a) < 4 {
 			return deviceGray
 		}
-		return &colorSpace{n: max(1, len(r.Array(a[1]))), kind: csTint, base: rd.colorSpaceOf(a[2], res, depth+1),
+		cs := &colorSpace{n: max(1, len(r.Array(a[1]))), kind: csTint, base: rd.colorSpaceOf(a[2], res, depth+1),
 			tint: rd.functionOf(a[3], 0)}
+		for _, n := range r.Array(a[1]) {
+			cs.names = append(cs.names, string(r.Name(n)))
+		}
+		return cs
 	case "Pattern":
 		cs := &colorSpace{pattern: true}
 		if len(a) > 1 {

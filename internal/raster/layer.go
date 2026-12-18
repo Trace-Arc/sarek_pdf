@@ -68,12 +68,27 @@ func (c *Canvas) layerSpan(y, x0, x1 int, cov, alpha uint32, m *Mask, paint *Pai
 		if shape == 0 || op == 0 {
 			continue
 		}
+		if paint.Over != nil && !c.Shape {
+			r, g, b = paint.Over(c.backdrop((y-c.Y0)*c.W + x - c.X0))
+		}
 		if c.Shape {
 			r, g, b = 255, 255, 255
 		}
 		c.put((y-c.Y0)*c.W+x-c.X0, [3]uint32{r, g, b}, float32(shape)/65280, float32(op)/256, paint.Blend)
 	}
 }
+
+// backdrop is the colour under layer pixel i for overprinting: the
+// group's colour where it has any, white where it is empty.
+func (c *Canvas) backdrop(i int) []byte {
+	p := c.Pix[3*i : 3*i+3 : 3*i+3]
+	if c.layer.alpha[i] == 0 {
+		return whitePixel[:]
+	}
+	return p
+}
+
+var whitePixel = [3]byte{255, 255, 255}
 
 // put composites colour s onto layer pixel i: shape is how much of the
 // pixel the element covers, op its opacity there.
