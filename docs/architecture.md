@@ -31,7 +31,7 @@ flowchart TB
     CAPI["capi<br/>C ABI: libsarekpdf.so / .dylib / .dll"]
 
     subgraph Public["Public Go API"]
-        ROOT["sarekpdf (root)<br/>Open* · Document · Extract · Search<br/>Headings · Outline · WriteHighlighted · ExtractPages"]
+        ROOT["sarekpdf (root)<br/>Open* · Document · Extract · Search<br/>Headings · Outline · WriteHighlighted · ExtractPages<br/>RenderPage"]
         MODEL["model<br/>Document · Page · Block · Paragraph<br/>Table · Drawing · Image · Span · Source"]
         DOCX["export/docx"]
         XML["export/xmlexport"]
@@ -59,6 +59,8 @@ flowchart TB
         TYPESET["typeset (generation)<br/>styled tree · line breaking · bidi<br/>tables · images · streaming pagination"]
         IMGENC["imgenc (generation)<br/>JPEG pass-through · PNG predictors<br/>soft masks · Exif orientation"]
         SFNT["sfnt · shape · bidi (generation)<br/>TrueType subsetting · OpenType Layout<br/>Arabic joining · UAX #9"]
+        RENDER["render (rendering)<br/>painting interpreter · colour spaces<br/>glyph outlines · images · shadings · patterns"]
+        RASTER["raster (rendering)<br/>anti-aliased coverage · strokes · dashes<br/>clip masks · RGB canvas · PNG"]
     end
 
     GOAPP --> ROOT
@@ -95,6 +97,12 @@ flowchart TB
     ROOT --> IMGENC
     ROOT --> SFNT
     IMGENC --> PDF
+    ROOT --> RENDER
+    RENDER --> RASTER
+    RENDER --> FONT
+    RENDER --> SFNT
+    RENDER --> IMAGES
+    RENDER --> PDF
     MATHOCR --> ORT
 ```
 
@@ -108,10 +116,12 @@ flowchart TB
 | `internal/bidi` | The Unicode Bidirectional Algorithm (UAX #9) for one paragraph on one line: explicit embeddings, overrides and isolates, weak and neutral types, paired brackets, line levels and visual order. Tables generated from the Unicode Character Database (`gen_tables.go`); checked against all 91,707 cases of `BidiCharacterTest.txt` (a sample is in `testdata`). |
 | `internal/imgenc` | Raster images for embedding: JPEG files kept as they are (DCTDecode; frame header, Adobe colour transform and Exif orientation read; metadata segments dropped), PNG files whose samples PDF takes directly kept compressed (FlateDecode with PNG predictors, indexed colour, colour-key transparency), others decoded to 8-bit gray or RGB with a soft mask for transparency. Bounded sizes; fuzzed. |
 | `internal/shape` | Script rules of shaping: Arabic joining types and forms, Arabic presentation forms and lam-alef ligatures for fonts without substitution rules; the Indic syllabic and positional categories and the vowel signs written in parts. Tables generated from the Unicode Character Database (`gen_tables.go`). |
-| `internal/sfnt` | TrueType font files for embedding, and OpenType Layout (GSUB, GPOS, GDEF, the `kern` table) for shaping: table directory (single fonts and `.ttc` collections), `cmap` formats 4 and 12, metrics, names, `OS/2` embedding permissions, and subsetting that keeps glyph indices (composite components followed). Bounds-checked and fuzzed. |
+| `internal/sfnt` | TrueType font files for embedding, and OpenType Layout (GSUB, GPOS, GDEF, the `kern` table) for shaping: table directory (single fonts and `.ttc` collections), `cmap` formats 4 and 12, metrics, names, `OS/2` embedding permissions, and subsetting that keeps glyph indices (composite components followed). For rendering, glyph outlines (simple and composite) from fonts embedded in PDF files, which often lack the tables an installed font has, and `cmap` lookup by platform and encoding (formats 0, 4, 6 and 12). Bounds-checked and fuzzed. |
+| `internal/render` | Page rendering: interprets a page's content (ISO 32000-2 §8, §9) and paints it with `internal/raster`. Graphics state, paths, clipping (including text clipping modes), every colour space (Device, CalGray/CalRGB, ICCBased by its alternate, Lab, Indexed, Separation, DeviceN) with sampled, exponential, stitching and PostScript calculator functions; text with embedded TrueType outlines (simple and composite glyphs, `cmap` and `CIDToGIDMap` lookup), Type 3 glyph procedures, and caller-supplied fallback fonts stretched to the PDF's widths for fonts not embedded; images of every bit depth with Decode arrays, soft masks, stencil, explicit and colour-key masks, JPEG and the codecs of `internal/images`, read a row at a time and averaged down to the size shown, axis-aligned images snapped outwards to whole pixels; axial, radial, function and mesh shadings; tiling and shading patterns; form XObjects; optional content; annotation appearances. Bounded operators, nesting, tiles, images and mesh sizes; fuzzed. |
+| `internal/raster` | Scan conversion: exact-area anti-aliased coverage per cell (non-zero and even-odd), curve flattening, a stroker that traces each subpath as one outline (butt, round and square caps; miter, round and bevel joins; dashes, with those outside the visible area skipped), a minimum device line width, rectangular and mask clips, an RGB canvas with opacity and per-pixel shaders, and a streaming PNG writer. |
 | `internal/images` | Image export (JPEG pass-through, PNG), CCITT G3/G4 decoder, rasterisation of page images for OCR. |
 | `internal/textnorm` | Deterministic normalisation tables (generated from the Unicode Character Database). |
-| `sarekpdf` (root) | Public API: opening, parallel extraction, page cache, search, headings, outline, highlighting, page extraction, OCR and correction orchestration. |
+| `sarekpdf` (root) | Public API: opening, parallel extraction, page cache, search, headings, outline, highlighting, page extraction, page rendering (`RenderPage`), OCR and correction orchestration. |
 | `model` | Plain-data result types shared by all exporters and bindings. |
 | `export/docx`, `export/xmlexport`, `export/markdown` | Writers for DOCX, XML and Markdown. |
 | `ocr`, `ocr/paddle`, `ocr/mathocr` | OCR module interfaces (`Engine` for text, `FormulaEngine` for formulas in images) and their ONNX engines. |
@@ -207,6 +217,7 @@ classDiagram
         +Search(ctx, query string, SearchOptions) ([]Match, error)
         +WriteHighlighted(w io.Writer, []Highlight) error
         +ExtractPages(w io.Writer, pages []int) error
+        +RenderPage(ctx, n int, RenderOptions) (*PageImage, error)
         +Edit() *Editor
         +Close() error
     }
@@ -385,6 +396,23 @@ classDiagram
         +Page int
         +Paragraph *model.Paragraph
     }
+    class RenderOptions {
+        +Scale float64
+        +MaxPixels int
+        +MinLineWidth float64
+        +Annotations bool
+        +Fonts *FallbackFonts
+    }
+    class FallbackFonts {
+        +Sans, Serif, Mono [4]*Font
+    }
+    class PageImage {
+        +Width, Height int
+        +Scale float64
+        +WritePNG(w io.Writer) error
+        +Image() *image.RGBA
+        +RGB() []byte
+    }
     Opening ..> Document : creates
     Opening ..> Option : accepts
     Document ..> SearchOptions
@@ -392,6 +420,10 @@ classDiagram
     Document ..> Highlight : accepts
     Document ..> Heading : returns
     Document ..> ParagraphRef : returns
+    Document ..> RenderOptions : accepts
+    Document ..> PageImage : renders
+    RenderOptions ..> FallbackFonts
+    FallbackFonts ..> Font
     Document ..> Editor : creates
     Editor ..> EditPage : returns
     Editor ..> Annotation : offers to match

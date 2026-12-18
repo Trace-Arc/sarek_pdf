@@ -1,0 +1,2 @@
+go test fuzz v1
+string("BI/W 1000000000000000000/H 10 ID")

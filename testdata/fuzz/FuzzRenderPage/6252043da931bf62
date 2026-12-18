@@ -1,0 +1,2 @@
+go test fuzz v1
+string("[3)d 700000000 l B l B")
