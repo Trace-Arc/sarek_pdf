@@ -34,21 +34,20 @@ func (d *decoder) symbolDict(s *segment) error {
 	}
 	flags := binary.BigEndian.Uint16(b)
 	b = b[2:]
-	if flags&1 != 0 {
-		return ErrUnsupported // Huffman coding
-	}
-	refagg := flags&2 != 0
+	huff, refagg := flags&1 != 0, flags&2 != 0
 	ctxUsed, ctxRetained := flags&0x100 != 0, flags&0x200 != 0
 	tmpl, rtmpl := int(flags>>10)&3, int(flags>>12)&1
-	n := 1
-	if tmpl == 0 {
-		n = 4
+	var at, rat [4]point
+	var err error
+	if !huff {
+		n := 1
+		if tmpl == 0 {
+			n = 4
+		}
+		if at, b, err = readAT(b, n); err != nil {
+			return err
+		}
 	}
-	at, b, err := readAT(b, n)
-	if err != nil {
-		return err
-	}
-	var rat [4]point
 	if refagg && rtmpl == 0 {
 		if rat, b, err = readAT(b, 2); err != nil {
 			return err
@@ -70,8 +69,11 @@ func (d *decoder) symbolDict(s *segment) error {
 	if len(in) > maxSymbols {
 		return errFormat
 	}
-	gbcx := make([]mq.Context, genericContexts[tmpl])
-	var grcx []mq.Context
+	numSyms := len(in) + numNew
+	var gbcx, grcx []mq.Context
+	if !huff {
+		gbcx = make([]mq.Context, genericContexts[tmpl])
+	}
 	if refagg {
 		grcx = make([]mq.Context, refineContexts[rtmpl])
 	}
@@ -84,269 +86,255 @@ func (d *decoder) symbolDict(s *segment) error {
 			}
 		}
 	}
-	dec := mq.NewDecoder(b)
-	var iadh, iadw, iaex, iaai intDecoder
-	td := &textDecoders{iaid: newIDDecoder(codeLen(len(in) + numNew))}
-	syms := append(make([]*Bitmap, 0, len(in)+numNew), in...)
-	height := 0
-	for len(syms) < len(in)+numNew {
-		dh, ok := iadh.decode(dec)
-		if !ok {
-			return errFormat
+	tp := &textParams{spend: d.spend, strips: 1, refcorner: cornerTopLeft, refine: true,
+		rtemplate: rtmpl, rat: [2]point{rat[0], rat[1]}}
+
+	// The fields of the dictionary, read from one of the two codings.
+	var (
+		dh, agg, exRun func() (int, error)
+		dw             func() (int, bool, error)
+		text           textCoder
+		refineOne      func(syms []*Bitmap, w, h int) (*Bitmap, error)
+		dec            *mq.Decoder
+		r              *bitReader
+		bmT            *huffTable
+	)
+	if huff {
+		r = &bitReader{b: b}
+		tc := d.tableChooser(s)
+		dhT, err := tc.pick(int(flags>>2)&3, 4, 5)
+		if err != nil {
+			return err
 		}
-		height += dh
+		dwT, err := tc.pick(int(flags>>4)&3, 2, 3)
+		if err != nil {
+			return err
+		}
+		if bmT, err = tc.pick(int(flags>>6&1)*3, 1); err != nil {
+			return err
+		}
+		aggT, err := tc.pick(int(flags>>7&1)*3, 1)
+		if err != nil {
+			return err
+		}
+		dh = func() (int, error) { return dhT.value(r) }
+		dw = func() (int, bool, error) { return dwT.decode(r) }
+		agg = func() (int, error) { return aggT.value(r) }
+		exRun = func() (int, error) { return stdTables[1].value(r) }
+		// Refinement and aggregation (6.5.8.2): fixed-length symbol IDs
+		// and the tables of Table 17.
+		h := &huffText{r: r, fs: stdTables[6], ds: stdTables[8], dt: stdTables[11],
+			rdw: stdTables[15], rdh: stdTables[15], rdx: stdTables[15], rdy: stdTables[15],
+			rsize: stdTables[1], idBits: max(codeLen(numSyms), 1), grcx: grcx}
+		text = h
+		refineOne = func(syms []*Bitmap, w, ht int) (*Bitmap, error) {
+			id, err := h.symbolID()
+			if err != nil {
+				return nil, err
+			}
+			var v [3]int
+			for i, t := range [3]*huffTable{stdTables[15], stdTables[15], stdTables[1]} {
+				if v[i], err = t.value(r); err != nil {
+					return nil, err
+				}
+			}
+			data, err := h.bitmapData(v[2])
+			if err != nil {
+				return nil, err
+			}
+			if id >= len(syms) {
+				return nil, errFormat
+			}
+			return decodeRefine(&refineParams{w: w, h: ht, template: rtmpl, ref: syms[id],
+				dx: v[0], dy: v[1], at: tp.rat}, mq.NewDecoder(data), grcx)
+		}
+	} else {
+		dec = mq.NewDecoder(b)
+		var iadh, iadw, iaex, iaai intDecoder
+		value := func(id *intDecoder) func() (int, error) {
+			return func() (int, error) {
+				v, ok := id.decode(dec)
+				if !ok {
+					return 0, errFormat
+				}
+				return v, nil
+			}
+		}
+		dh, agg, exRun = value(&iadh), value(&iaai), value(&iaex)
+		dw = func() (int, bool, error) {
+			v, ok := iadw.decode(dec)
+			return v, ok, nil
+		}
+		td := &textDecoders{iaid: newIDDecoder(codeLen(numSyms))}
+		text = &arithText{dec: dec, td: td, grcx: grcx}
+		refineOne = func(syms []*Bitmap, w, h int) (*Bitmap, error) {
+			id := td.iaid.decode(dec)
+			rdx, ok1 := td.iardx.decode(dec)
+			rdy, ok2 := td.iardy.decode(dec)
+			if !ok1 || !ok2 || id >= len(syms) {
+				return nil, errFormat
+			}
+			return decodeRefine(&refineParams{w: w, h: h, template: rtmpl, ref: syms[id],
+				dx: rdx, dy: rdy, at: tp.rat}, dec, grcx)
+		}
+	}
+
+	syms := append(make([]*Bitmap, 0, numSyms), in...)
+	height := 0
+	for len(syms) < numSyms {
+		v, err := dh()
+		if err != nil {
+			return err
+		}
+		height += v
 		if height < 0 || height > 1<<16 {
 			return errFormat
 		}
-		width := 0
+		width, total, first := 0, 0, len(syms)
+		var widths []int
 		for {
-			dw, ok := iadw.decode(dec)
+			v, ok, err := dw()
+			if err != nil {
+				return err
+			}
 			if !ok {
 				break // end of the height class
 			}
-			if len(syms) >= len(in)+numNew {
+			if len(syms) >= numSyms {
 				return errFormat
 			}
-			width += dw
+			width += v
 			if width < 0 || width > 1<<16 || width*height > maxRegionPixels {
 				return errFormat
 			}
 			if err := d.spend(64 + width*height); err != nil {
 				return err
 			}
-			var bm *Bitmap
-			switch {
-			case !refagg:
-				bm, err = decodeGeneric(&genericParams{w: width, h: height, template: tmpl, at: at}, dec, gbcx)
-			default:
-				inst, ok := iaai.decode(dec)
-				if !ok || inst < 1 || inst > maxRegionInstances {
+			if huff && !refagg {
+				// The bitmaps follow the height class (6.5.9).
+				total += width
+				if total > 1<<24 {
 					return errFormat
 				}
-				if inst > 1 {
-					bm, err = decodeText(&textParams{spend: d.spend, w: width, h: height, numInst: inst, strips: 1,
-						refcorner: cornerTopLeft, refine: true, rtemplate: rtmpl, rat: [2]point{rat[0], rat[1]},
-						syms: syms}, dec, td, grcx)
-				} else {
-					id := td.iaid.decode(dec)
-					rdx, ok1 := td.iardx.decode(dec)
-					rdy, ok2 := td.iardy.decode(dec)
-					if !ok1 || !ok2 || id >= len(syms) {
-						return errFormat
-					}
-					bm, err = decodeRefine(&refineParams{w: width, h: height, template: rtmpl, ref: syms[id],
-						dx: rdx, dy: rdy, at: [2]point{rat[0], rat[1]}}, dec, grcx)
-				}
+				widths = append(widths, width)
+				syms = append(syms, nil)
+				continue
+			}
+			var bm *Bitmap
+			if !refagg {
+				bm, err = decodeGeneric(&genericParams{w: width, h: height, template: tmpl, at: at}, dec, gbcx)
+			} else {
+				bm, err = d.aggregate(agg, text, refineOne, tp, syms, width, height)
 			}
 			if err != nil {
 				return err
 			}
 			syms = append(syms, bm)
 		}
-	}
-	// Which of the input and new symbols the dictionary exports: runs
-	// alternately not exported and exported (6.5.10).
-	exported := make([]*Bitmap, 0, numEx)
-	cur := false
-	for i := 0; i < len(syms); {
-		run, ok := iaex.decode(dec)
-		if !ok || run < 0 || run > len(syms)-i {
-			return errFormat
+		if huff && !refagg {
+			if err := collective(r, bmT, syms[first:], widths, total, height); err != nil {
+				return err
+			}
 		}
-		if cur {
-			exported = append(exported, syms[i:i+run]...)
-		}
-		i += run
-		cur = !cur
 	}
-	s.syms = exported
+	s.syms, err = exports(exRun, syms, numEx)
+	if err != nil {
+		if numEx != numNew {
+			return err
+		}
+		// No export list can be read, as when the data ends where it
+		// would start: a dictionary exporting as many symbols as it
+		// defines exports those.
+		s.syms = syms[len(in):]
+	}
 	if ctxRetained {
 		s.retained, s.gbcx, s.grcx, s.sdTemplate, s.sdRefTmpl = true, gbcx, grcx, tmpl, rtmpl
 	}
 	return nil
 }
 
-// Reference corners of a text region (7.4.3.1.1).
-const (
-	cornerBottomLeft = iota
-	cornerTopLeft
-	cornerBottomRight
-	cornerTopRight
-)
-
-// textParams are the parameters of the text region decoding procedure
-// (6.4.2).
-type textParams struct {
-	spend      func(int) error
-	w, h       int
-	numInst    int
-	strips     int
-	refcorner  int
-	transposed bool
-	op         int
-	defPixel   int
-	dsOffset   int
-	refine     bool
-	rtemplate  int
-	rat        [2]point
-	syms       []*Bitmap
-}
-
-// decodeText runs the text region decoding procedure (6.4.5).
-func decodeText(p *textParams, dec *mq.Decoder, td *textDecoders, grcx []mq.Context) (*Bitmap, error) {
-	bm, err := newBitmap(p.w, p.h)
+// aggregate decodes a symbol coded by refinement and aggregation
+// (6.5.8.2): a text region of the symbols so far, or one refined symbol.
+func (d *decoder) aggregate(agg func() (int, error), text textCoder,
+	refineOne func([]*Bitmap, int, int) (*Bitmap, error), tp *textParams, syms []*Bitmap, w, h int) (*Bitmap, error) {
+	inst, err := agg()
 	if err != nil {
 		return nil, err
 	}
-	bm.fill(p.defPixel)
-	v, ok := td.iadt.decode(dec)
-	if !ok {
+	if inst < 1 || inst > maxRegionInstances {
 		return nil, errFormat
 	}
-	stript := -v * p.strips
-	firsts := 0
-	for n := 0; n < p.numInst; {
-		dt, ok := td.iadt.decode(dec)
-		if !ok {
-			return nil, errFormat
-		}
-		stript += dt * p.strips
-		first := true
-		curs := 0
-		for {
-			if first {
-				dfs, ok := td.iafs.decode(dec)
-				if !ok {
-					return nil, errFormat
-				}
-				firsts += dfs
-				curs = firsts
-				first = false
-			} else {
-				ids, ok := td.iads.decode(dec)
-				if !ok {
-					break // end of the strip
-				}
-				curs += ids + p.dsOffset
-			}
-			if n >= maxRegionInstances {
-				return nil, errFormat
-			}
-			if err := p.spend(64); err != nil {
-				return nil, err
-			}
-			curt := 0
-			if p.strips != 1 {
-				curt, _ = td.iait.decode(dec)
-			}
-			t := stript + curt
-			id := td.iaid.decode(dec)
-			if id < 0 || id >= len(p.syms) {
-				return nil, errFormat
-			}
-			ib := p.syms[id]
-			if p.refine {
-				if ri, _ := td.iari.decode(dec); ri != 0 {
-					rdw, _ := td.iardw.decode(dec)
-					rdh, _ := td.iardh.decode(dec)
-					rdx, _ := td.iardx.decode(dec)
-					rdy, _ := td.iardy.decode(dec)
-					if err := p.spend(2 * (ib.W + rdw) * (ib.H + rdh)); err != nil {
-						return nil, err
-					}
-					ib, err = decodeRefine(&refineParams{w: ib.W + rdw, h: ib.H + rdh, template: p.rtemplate,
-						ref: ib, dx: rdw>>1 + rdx, dy: rdh>>1 + rdy, at: p.rat}, dec, grcx)
-					if err != nil {
-						return nil, err
-					}
-				}
-			}
-			wi, hi := ib.W, ib.H
-			right := p.refcorner == cornerTopRight || p.refcorner == cornerBottomRight
-			bottom := p.refcorner == cornerBottomLeft || p.refcorner == cornerBottomRight
-			if !p.transposed && right {
-				curs += wi - 1
-			} else if p.transposed && bottom {
-				curs += hi - 1
-			}
-			s := curs
-			var x, y int
-			if !p.transposed {
-				x, y = s, t
-				if right {
-					x = s - wi + 1
-				}
-				if bottom {
-					y = t - hi + 1
-				}
-			} else {
-				x, y = t, s
-				if right {
-					x = t - wi + 1
-				}
-				if bottom {
-					y = s - hi + 1
-				}
-			}
-			bm.compose(ib, x, y, p.op)
-			if !p.transposed && !right {
-				curs += wi - 1
-			} else if p.transposed && !bottom {
-				curs += hi - 1
-			}
-			n++
-		}
+	if inst == 1 {
+		return refineOne(syms, w, h)
 	}
-	return bm, nil
+	p := *tp
+	p.w, p.h, p.numInst, p.syms = w, h, inst, syms
+	return decodeText(&p, text)
 }
 
-// textRegion decodes a text region segment (7.4.3).
-func (d *decoder) textRegion(s *segment, ri regionInfo, b []byte) (*Bitmap, error) {
-	if len(b) < 2 {
-		return nil, errFormat
+// collective decodes a height class collective bitmap (6.5.9) into the
+// height class's symbols.
+func collective(r *bitReader, sizeT *huffTable, out []*Bitmap, widths []int, total, height int) error {
+	size, err := sizeT.value(r)
+	if err != nil {
+		return err
 	}
-	flags := binary.BigEndian.Uint16(b)
-	b = b[2:]
-	if flags&1 != 0 {
-		return nil, ErrUnsupported // Huffman coding
+	r.align()
+	off := r.offset()
+	var all *Bitmap
+	if size == 0 {
+		// Stored uncompressed, rows padded to bytes.
+		if all, err = newBitmap(total, height); err != nil {
+			return err
+		}
+		n := all.Stride * height
+		if err := r.skip(n); err != nil {
+			return err
+		}
+		copy(all.Data, r.b[off:off+n])
+	} else {
+		if err := r.skip(size); err != nil {
+			return err
+		}
+		if all, _, err = decodeMMR(r.b[off:off+size], total, height); err != nil {
+			return err
+		}
 	}
-	p := &textParams{spend: d.spend, w: ri.w, h: ri.h,
-		refine:     flags&2 != 0,
-		strips:     1 << uint(flags>>2&3),
-		refcorner:  int(flags>>4) & 3,
-		transposed: flags&0x40 != 0,
-		op:         int(flags>>7) & 3,
-		defPixel:   int(flags>>9) & 1,
-		dsOffset:   int(flags>>10) & 0x1F,
-		rtemplate:  int(flags>>15) & 1,
+	x := 0
+	for i, w := range widths {
+		bm, err := newBitmap(w, height)
+		if err != nil {
+			return err
+		}
+		bm.compose(all, -x, 0, opReplace)
+		out[i] = bm
+		x += w
 	}
-	if p.dsOffset >= 16 {
-		p.dsOffset -= 32
-	}
-	if p.refine && p.rtemplate == 0 {
-		at, rest, err := readAT(b, 2)
+	return nil
+}
+
+// exports decodes which of the input and new symbols a dictionary
+// exports (6.5.10): runs alternately not exported and exported.
+func exports(run func() (int, error), syms []*Bitmap, numEx int) ([]*Bitmap, error) {
+	out := make([]*Bitmap, 0, min(numEx, len(syms)))
+	cur := false
+	// Every run but an empty one moves on, so more runs than twice the
+	// symbols cannot be valid.
+	for i, runs := 0, 0; i < len(syms); runs++ {
+		n, err := run()
 		if err != nil {
 			return nil, err
 		}
-		p.rat, b = [2]point{at[0], at[1]}, rest
+		if n < 0 || n > len(syms)-i || runs > 2*len(syms)+1 {
+			return nil, errFormat
+		}
+		if cur {
+			out = append(out, syms[i:i+n]...)
+		}
+		i += n
+		cur = !cur
 	}
-	if len(b) < 4 {
-		return nil, errFormat
-	}
-	p.numInst = int(binary.BigEndian.Uint32(b))
-	b = b[4:]
-	if p.numInst > maxRegionInstances {
-		return nil, errFormat
-	}
-	for _, sd := range d.referred(s, segSymbolDict) {
-		p.syms = append(p.syms, sd.syms...)
-	}
-	td := &textDecoders{iaid: newIDDecoder(codeLen(len(p.syms)))}
-	var grcx []mq.Context
-	if p.refine {
-		grcx = make([]mq.Context, refineContexts[p.rtemplate])
-	}
-	return decodeText(p, mq.NewDecoder(b), td, grcx)
+	return out, nil
 }
 
 // patternDict decodes a pattern dictionary segment (7.4.4, 6.7).

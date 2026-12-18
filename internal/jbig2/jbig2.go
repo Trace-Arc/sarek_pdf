@@ -44,8 +44,9 @@ type segment struct {
 	page int
 	data []byte
 
-	syms []*Bitmap // a symbol dictionary's exported symbols
-	pats []*Bitmap // a pattern dictionary's patterns
+	syms  []*Bitmap  // a symbol dictionary's exported symbols
+	table *huffTable // a code table
+	pats  []*Bitmap  // a pattern dictionary's patterns
 
 	region *Bitmap // an intermediate region
 	info   regionInfo
@@ -73,6 +74,11 @@ func readRegionInfo(b []byte) (regionInfo, []byte, error) {
 		x:  int(int32(binary.BigEndian.Uint32(b[8:]))),
 		y:  int(int32(binary.BigEndian.Uint32(b[12:]))),
 		op: int(b[16] & 7),
+	}
+	if b[16]&8 != 0 {
+		// A colour-extended region (6.2.7) has a transparent
+		// background: in one colour, its foreground is drawn over.
+		ri.op = opOr
 	}
 	if ri.w > 1<<24 || (ri.h > 1<<24 && uint32(ri.h) != unknownLength) {
 		return ri, nil, errFormat
@@ -215,11 +221,17 @@ func Decode(data, globals []byte, maxPixels int) (*Bitmap, error) {
 	if err != nil {
 		return nil, err
 	}
-	segs = append(segs, s...)
-	d := &decoder{byNum: map[int]*segment{}, maxPixels: min(maxPixels, maxPixelsAll)}
+	return decodeSegments(append(segs, s...), maxPixels)
+}
+
+// decodeSegments decodes the first page the segments describe.
+func decodeSegments(segs []*segment, maxPixels int) (*Bitmap, error) {
+	d := &decoder{byNum: map[int]*segment{}, segs: segs, maxPixels: min(maxPixels, maxPixelsAll)}
+	hasPage := false
 	for _, sg := range segs {
 		d.byNum[sg.num] = sg
-		if sg.typ == segPageInfo && d.pagePixels == 0 && len(sg.data) >= 8 {
+		if sg.typ == segPageInfo && !hasPage && len(sg.data) >= 8 {
+			hasPage = true
 			w, h := int(binary.BigEndian.Uint32(sg.data)), int(binary.BigEndian.Uint32(sg.data[4:]))
 			if uint32(h) == unknownLength {
 				h = 1 << 16
@@ -228,6 +240,9 @@ func Decode(data, globals []byte, maxPixels int) (*Bitmap, error) {
 				d.pagePixels = min(w*h, maxPixels)
 			}
 		}
+	}
+	if !hasPage {
+		return nil, errFormat // nothing would be drawn
 	}
 	for _, sg := range segs {
 		if err := d.segment(sg); err != nil {
@@ -249,6 +264,7 @@ func Decode(data, globals []byte, maxPixels int) (*Bitmap, error) {
 
 type decoder struct {
 	byNum map[int]*segment
+	segs  []*segment // in stream order
 	pg    *page
 	work  int
 	// pagePixels is the size the page information declares, known
@@ -265,7 +281,7 @@ var errBudget = errors.New("jbig2: too much work for the page")
 // amount and four times the page's pixels.
 func (d *decoder) spend(n int) error {
 	d.work += n
-	if n < 0 || d.work > 1<<26+4*d.pagePixels {
+	if n < 0 || d.work > 1<<25+4*d.pagePixels {
 		return errBudget
 	}
 	return nil
@@ -298,6 +314,10 @@ func (d *decoder) segment(s *segment) error {
 		if d.pg != nil && d.pg.grows && len(s.data) >= 4 {
 			d.grow(int(binary.BigEndian.Uint32(s.data)) + 1)
 		}
+		return nil
+	case segTables:
+		// A malformed table fails the segments that use it.
+		s.table, _ = readCodeTable(s.data)
 		return nil
 	case segSymbolDict:
 		return d.symbolDict(s)
@@ -401,25 +421,36 @@ func (d *decoder) genericRegion(s *segment, ri regionInfo, b []byte) (*Bitmap, e
 	flags := b[0]
 	b = b[1:]
 	p := &genericParams{mmr: flags&1 != 0, template: int(flags>>1) & 3, tpgdon: flags&8 != 0, w: ri.w, h: ri.h}
-	if flags&0x10 != 0 {
-		return nil, ErrUnsupported // extended template
+	if flags&0x10 != 0 && !p.mmr {
+		if p.template != 0 {
+			return nil, errFormat
+		}
+		p.template = templateExt
 	}
 	if !p.mmr {
 		n := 1
-		if p.template == 0 {
+		switch p.template {
+		case 0:
 			n = 4
+		case templateExt:
+			n = 12
 		}
 		if len(b) < 2*n {
 			return nil, errFormat
 		}
 		for i := 0; i < n; i++ {
-			p.at[i] = point{int(int8(b[2*i])), int(int8(b[2*i+1]))}
+			q := point{int(int8(b[2*i])), int(int8(b[2*i+1]))}
+			if p.template == templateExt {
+				p.extAT[i] = q
+			} else {
+				p.at[i] = q
+			}
 		}
 		b = b[2*n:]
 	}
 	if uint32(ri.h) == unknownLength {
-		// The row count follows the end marker.
-		if len(b) < 4 {
+		// The row count follows the two-byte end marker.
+		if len(b) < 6 {
 			return nil, errFormat
 		}
 		p.h = int(binary.BigEndian.Uint32(b[len(b)-4:]))
@@ -446,12 +477,7 @@ func (d *decoder) refineRegion(s *segment, ri regionInfo, b []byte) (*Bitmap, er
 	}
 	flags := b[0]
 	b = b[1:]
-	if flags&2 != 0 {
-		// Typical prediction for refinement (6.3.5.6): not read until
-		// it can be checked against the standard.
-		return nil, ErrUnsupported
-	}
-	p := &refineParams{w: ri.w, h: ri.h, template: int(flags & 1)}
+	p := &refineParams{w: ri.w, h: ri.h, template: int(flags & 1), tpgron: flags&2 != 0}
 	if p.template == 0 {
 		if len(b) < 4 {
 			return nil, errFormat

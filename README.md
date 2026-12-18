@@ -396,13 +396,11 @@ Gemma and Llama models carry custom licenses and are not recommended under the c
 * OCR handles upright pages; rotated scans need the optional orientation model (not yet wired in).
 * The cgo llama.cpp engine is written against the 2025 llama.cpp C API and must be compiled
   against a pinned llama.cpp version.
-* JBIG2 images whose symbols or text are Huffman coded, or whose refinement regions use typical
-  prediction, are not decoded yet: rendering leaves them out and lists them in
-  `PageImage.Omitted`, and OCR reports them in `Page.OCR.Errors`. A transparency group larger
-  than 96 MB of pixels is drawn straight onto the page rather than composited apart. Text in composite fonts
-  whose encoding is a predefined CJK CMap other than Identity (not shipped, as above) is drawn
-  from its Unicode text with the fallback fonts. ICC-based colours are converted through the
-  profile's alternate colour space, and CMYK without a profile.
+* A transparency group larger than 96 MB of pixels is drawn straight onto the page rather than
+  composited apart. Text in composite fonts whose encoding is a predefined CJK CMap other than
+  Identity (not shipped, as above) is drawn from its Unicode text with the fallback fonts.
+  ICC-based colours are converted through the profile's alternate colour space, and CMYK without
+  a profile.
 
 ## Development
 
