@@ -122,10 +122,10 @@ flowchart TB
 | `internal/imgenc` | Raster images for embedding: JPEG files kept as they are (DCTDecode; frame header, Adobe colour transform and Exif orientation read; metadata segments dropped), PNG files whose samples PDF takes directly kept compressed (FlateDecode with PNG predictors, indexed colour, colour-key transparency), others decoded to 8-bit gray or RGB with a soft mask for transparency. Bounded sizes; fuzzed. |
 | `internal/shape` | Script rules of shaping: Arabic joining types and forms, Arabic presentation forms and lam-alef ligatures for fonts without substitution rules; the Indic syllabic and positional categories and the vowel signs written in parts. Tables generated from the Unicode Character Database (`gen_tables.go`). |
 | `internal/sfnt` | TrueType font files for embedding, and OpenType Layout (GSUB, GPOS, GDEF, the `kern` table) for shaping: table directory (single fonts and `.ttc` collections), `cmap` formats 4 and 12, metrics, names, `OS/2` embedding permissions, and subsetting that keeps glyph indices (composite components followed). For rendering, glyph outlines (simple and composite) from fonts embedded in PDF files, which often lack the tables an installed font has, and `cmap` lookup by platform and encoding (formats 0, 4, 6 and 12). Bounds-checked and fuzzed. |
-| `internal/render` | Page rendering: interprets a page's content (ISO 32000-2 §8, §9) and paints it with `internal/raster`. Graphics state, paths, clipping (including text clipping modes), every colour space (Device, CalGray/CalRGB, ICCBased by its alternate, Lab, Indexed, Separation, DeviceN) with sampled, exponential, stitching and PostScript calculator functions; text with embedded TrueType outlines (simple and composite glyphs, `cmap` and `CIDToGIDMap` lookup), CFF and Type 1 outlines (glyphs by the encoding's names, the program's built-in encoding or CID, `.notdef` for a code without a glyph), Type 3 glyph procedures, and caller-supplied fallback fonts stretched to the PDF's widths for fonts not embedded; images of every bit depth with Decode arrays, soft masks, stencil, explicit and colour-key masks, JPEG, JPEG 2000, JBIG2 and CCITT, read a row at a time and averaged down to the size shown, axis-aligned images snapped outwards to whole pixels; axial, radial, function and mesh shadings; tiling and shading patterns; form XObjects; blend modes and luminosity and alpha soft masks (the mask's group drawn on its own canvas, at a lower resolution when very large); transparency groups drawn on a layer of their own and composited as a whole when their opacity, blend mode or soft mask applies to them as a whole, when they are knockout groups, or when they are isolated and blend within (§11.4); JPEG 2000 images decoded at the resolution shown, with the image dictionary's colour space or the file's own and the file's opacity channel for SMaskInData; optional content; annotation appearances. Bounded operators, nesting, tiles, images and mesh sizes; fuzzed. |
+| `internal/render` | Page rendering: interprets a page's content (ISO 32000-2 §8, §9) and paints it with `internal/raster`. Graphics state, paths, clipping (including text clipping modes), every colour space (Device, CalGray/CalRGB, ICCBased by its alternate, Lab, Indexed, Separation, DeviceN) with sampled, exponential, stitching and PostScript calculator functions; text with embedded TrueType outlines (simple and composite glyphs, `cmap` and `CIDToGIDMap` lookup), CFF and Type 1 outlines (glyphs by the encoding's names, the program's built-in encoding or CID, `.notdef` for a code without a glyph), Type 3 glyph procedures, and caller-supplied fallback fonts stretched to the PDF's widths for fonts not embedded; images of every bit depth with Decode arrays, soft masks (pre-blended ones un-blended from their Matte colour, §11.6.5.3), stencil, explicit and colour-key masks, JPEG, JPEG 2000, JBIG2 and CCITT, read a row at a time and averaged down to the size shown, axis-aligned images snapped outwards to whole pixels; axial, radial, function and mesh shadings; tiling and shading patterns; form XObjects; blend modes and luminosity and alpha soft masks (the mask's group drawn on its own canvas, at a lower resolution when very large); transparency groups drawn on a layer of their own and composited as a whole when their opacity, blend mode or soft mask applies to them as a whole, when they are knockout groups, or when they are isolated and blend within (§11.4); JPEG 2000 images decoded at the resolution shown, with the image dictionary's colour space or the file's own and the file's opacity channel for SMaskInData; overprinting simulated in PDF/X documents or on request (§8.6.7, §11.7.4.3: DeviceCMYK in overprint mode 1 keeps the colourants it sets to zero, Separation and DeviceN set only the process colourants they name and lay spot inks over what is beneath), the colourants under a pixel taken back from its RGB; pages drawn at their true size when UserUnit enlarges their units; optional content; annotation appearances, and appearances built for form fields that have none or when the form sets NeedAppearances (§12.7.4.3: the value laid out in the default appearance string's font, size and colour, by quadding, wrapped in multiline fields, one character a cell in comb fields, hidden in password fields; combo boxes showing the chosen option's text, list boxes with the selection highlighted; check box, radio and push-button marks and captions; MK backgrounds and borders, rotation); a standard font without widths advanced by its program's own. Bounded operators, nesting, tiles, images and mesh sizes; fuzzed. |
 | `internal/cff` | Compact Font Format programs (version 1), as PDF files embed them (FontFile3 `/Type1C`, `/CIDFontType0C`) and as OpenType fonts with PostScript outlines carry them: INDEX and DICT structures, name-keyed fonts with their charset and built-in encoding, CID-keyed fonts with FDArray, FDSelect and per-dictionary font matrices; glyph outlines from Type 2 charstrings (hints skipped with the stems counted, flex, subroutines, the arithmetic and storage operators, accented characters). Bounded stack, nesting and operator counts; fuzzed. |
 | `internal/type1` | Type 1 font programs (FontFile): clear text and the eexec-encrypted part in binary, hexadecimal or PFB segments; FontMatrix, the built-in encoding, Subrs and CharStrings; glyph outlines from Type 1 charstrings with flex and hint replacement through the standard other subroutines, accented characters, and multiple master blending at the font's WeightVector. Bounded and fuzzed. |
-| `internal/raster` | Scan conversion: exact-area anti-aliased coverage per cell (non-zero and even-odd), curve flattening, a stroker that traces each subpath as one outline (butt, round and square caps; miter, round and bevel joins; dashes, with those outside the visible area skipped), a minimum device line width, rectangular and mask clips, an RGB canvas with opacity, per-pixel shaders and the separable and non-separable blend modes, layers for transparency groups (isolated, non-isolated with the backdrop removed again, knockout) composited at an opacity, blend mode and soft mask, and a streaming PNG writer. |
+| `internal/raster` | Scan conversion: exact-area anti-aliased coverage per cell (non-zero and even-odd), curve flattening, a stroker that traces each subpath as one outline (butt, round and square caps; miter, round and bevel joins; dashes, with those outside the visible area skipped), a minimum device line width, rectangular and mask clips, an RGB canvas with opacity, per-pixel shaders, backdrop-dependent colours for overprinting and the separable and non-separable blend modes, layers for transparency groups (isolated, non-isolated with the backdrop removed again, knockout) composited at an opacity, blend mode and soft mask, and a streaming PNG writer. |
 | `internal/images` | Image export (JPEG and JPEG 2000 data as embedded, PNG for raw samples, CCITT and JBIG2), rasterisation of page images for OCR. |
 | `internal/jpx` | JPEG 2000 decoding (ISO/IEC 15444-1): bare codestreams and the JP2 format (colour specification, palette, component mapping, channel definitions with opacity); tiles, every progression order and progression order changes, precincts, packed packet headers, SOP and EPH markers, every code-block style, region-of-interest shifts, the reversible 5-3 and irreversible 9-7 transforms and component transforms, subsampled components. Decodes only the resolution levels a caller needs and lowers the resolution to stay within a memory bound; a truncated codestream keeps what arrived. Bounded; fuzzed. |
 | `internal/jbig2` | JBIG2 decoding (ITU-T T.88) as PDF embeds it, with global segments: generic regions (arithmetic with every template, the extended template and typical prediction, or MMR), refinement regions with typical prediction, symbol dictionaries and text regions in both arithmetic and Huffman coding (the standard tables, code table segments, run-coded symbol IDs, collective bitmaps MMR-coded or stored, refinement and aggregation; strips, reference corners, transposition), pattern dictionaries and halftone regions, page composition and striped pages. Bounded; fuzzed. |
@@ -219,6 +219,7 @@ classDiagram
         +PageSize(n int) (w, h float64, err)
         +Metadata() model.Metadata
         +Outline() []model.OutlineItem
+        +Attachments() []Attachment
         +Page(ctx, n int) (*model.Page, error)
         +Extract(ctx, pages ...int) (*model.Document, error)
         +Stream(ctx, pages []int, fn func(*model.Page) error) error
@@ -238,7 +239,14 @@ classDiagram
         +AddPage(width, height float64) (*EditPage, error)
         +AddFlow(ctx, *Flow, PageLayout) (int, error)
         +RemoveAnnotations(match func(Annotation) bool)
+        +Attach(NewAttachment) error
         +Save(ctx, w io.Writer, ...SaveOption) error
+    }
+    class Attachment {
+        +Name, Description, MIME string
+        +Size, Page int
+        +Created, Modified, Relationship string
+        +Data() ([]byte, error)
     }
     class Encryption {
         +UserPassword string
@@ -316,6 +324,8 @@ classDiagram
         +ColSpan int
         +VerticalAlign VerticalAlign
         +CellSpacing float64
+        +Role Role
+        +Alt, Lang string
     }
     class PageLayout {
         +Width, Height float64
@@ -326,6 +336,7 @@ classDiagram
     class Generation {
         <<functions>>
         +WriteFlow(ctx, w io.Writer, *Flow, PageLayout, ...SaveOption) (int, error)
+        +WithTags(Tags) SaveOption
     }
     class Image {
         <<immutable>>
@@ -568,6 +579,18 @@ follow the last page. Memory is bounded by one page plus the fonts' glyph
 sets. Images are blocks of their own (in a block or a cell), shrunk to
 fit their container's width and the page's height with their
 proportions kept, and moved to the next page rather than split.
+With `WithTags`, `WriteFlow` writes a tagged PDF (ISO 32000-2 §14.7,
+§14.8): each element becomes a structure element by its `Style.Role` or
+its kind (tables, rows, header and body cells, figures with their `Alt`
+text, blocks as paragraphs or divisions; spans only when given a role),
+its text runs and images are wrapped in marked-content sequences whose
+identifiers the page's parent tree entry maps back to the element, and
+backgrounds, borders, `Decorate` output and header rows repeated on later
+pages are marked as artifacts. Elements are made when their first content
+is painted and ordered among their siblings by the order of the flow's
+nodes, so the structure is in reading order whatever the painting order.
+The catalog gets `MarkInfo`, the structure tree root, `Lang`, and the
+title with `DisplayDocTitle`.
 `Editor.AddFlow` lays out the same way onto pages appended to an
 edited document. `Flow.Track` marks elements whose boxes
 `PageLayout.Located` reports, page by page, so callers can link to them

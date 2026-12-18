@@ -12,6 +12,8 @@ High-performance, dependency-free PDF extraction for Go, Python and .NET.
 * **Drawings** (vector paths → SVG / DOCX) and **images** (JPEG pass-through, PNG)
 * **Search** (plain / regex / whole-word) with match rectangles, **highlighting** (incremental update)
 * **Page extraction**, page count, metadata, outline/bookmarks
+* **Attachments**: embedded files, file attachment annotations and associated files listed and
+  read; files attached when a document is saved
 * **Export** to **DOCX**, **Markdown** and **XML**
 * PDF 1.0–2.0 structures: xref streams, object streams, hybrid files, broken-xref repair,
   encryption (RC4 40/128, AES-128, AES-256 R5/R6)
@@ -19,7 +21,9 @@ High-performance, dependency-free PDF extraction for Go, Python and .NET.
   them to an existing PDF: line breaking, justification, orphans and widows, tables whose rows
   move or split across pages with repeated header rows; images (JPEG embedded without
   recompression, PNG with transparency, photo orientation applied); right-to-left and mixed text,
-  Arabic, the Indic scripts, Thai and Lao shaped with embedded TrueType fonts; streamed page by page
+  Arabic, the Indic scripts, Thai and Lao shaped with embedded TrueType fonts; streamed page by page;
+  optionally **tagged** for accessibility (`WithTags`): headings, paragraphs, lists, tables with
+  header cells and figures with alternative text in a structure tree, decoration marked as such
 * Optional, **constrained** language-model correction — off by default, with a guard that
   rejects any change that is not a local extraction repair (zero hallucination)
 
@@ -162,7 +166,13 @@ master instances) and Type 3. Fonts a PDF does not embed are drawn with the font
 to the width the PDF gives it; without them such text is left out. Images are decoded in
 every PDF image format: raw samples, JPEG, JPEG 2000 (only the resolution levels the page
 needs), JBIG2 and CCITT fax. Blend modes, soft masks and transparency groups (isolated,
-non-isolated and knockout, composited as a whole at their opacity) are applied. What a page
+non-isolated and knockout, composited as a whole at their opacity) are applied. Overprinting is
+shown in PDF/X documents, as readers show it (`RenderOptions.Overprint` turns it on or off for
+every document), and a page whose `UserUnit` enlarges its units is drawn at its true size. Form
+fields that come without an appearance (or all text and choice fields, when the form asks
+readers to build them) are drawn from their values: text, multiline, comb and password fields,
+combo and list boxes, check boxes, radio buttons and push-buttons, with their borders and
+backgrounds. What a page
 has that cannot be drawn (an image that could not be decoded, text with no font to draw it)
 is listed in `PageImage.Omitted`. Large images are read a row at a time and averaged down to
 the size they are shown at, so a page costs about its own pixels in memory. Rendering pages
