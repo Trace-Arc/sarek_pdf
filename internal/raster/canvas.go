@@ -11,7 +11,8 @@ import (
 	"io"
 )
 
-// Canvas is an opaque RGB image, 3 bytes a pixel.
+// Canvas is an RGB image, 3 bytes a pixel: the page, opaque, or a layer
+// a transparency group is drawn on apart (see NewLayer).
 type Canvas struct {
 	W, H int
 	Pix  []byte
@@ -19,6 +20,11 @@ type Canvas struct {
 	// black canvas, what is painted then records only where and how
 	// opaquely (an alpha soft mask).
 	Shape bool
+	// X0, Y0 place a layer on the page: its pixel (0, 0) is the page's
+	// (X0, Y0).
+	X0, Y0 int
+
+	layer *layer
 }
 
 // NewCanvas returns a w x h canvas filled with the colour bg.
@@ -37,7 +43,7 @@ func NewCanvas(w, h int, bg color.RGBA) *Canvas {
 }
 
 // Bounds is the canvas as a rectangle.
-func (c *Canvas) Bounds() Rect { return Rect{0, 0, c.W, c.H} }
+func (c *Canvas) Bounds() Rect { return Rect{c.X0, c.Y0, c.X0 + c.W, c.Y0 + c.H} }
 
 // Mask is a clipping mask: the coverage (0..255) of every pixel of R.
 // Pixels outside R are not covered.
@@ -77,6 +83,10 @@ func (c *Canvas) Fill(r *Rasterizer, p *Path, rule FillRule, clip Clip, paint Pa
 	}
 	alpha = min(alpha, 256)
 	r.Fill(p, rule, rect, func(y, x0, x1 int, cov uint8) {
+		if c.layer != nil {
+			c.layerSpan(y, x0, x1, uint32(cov), alpha, clip.Mask, &paint)
+			return
+		}
 		c.span(y, x0, x1, uint32(cov), alpha, clip.Mask, &paint)
 	})
 }
@@ -84,6 +94,7 @@ func (c *Canvas) Fill(r *Rasterizer, p *Path, rule FillRule, clip Clip, paint Pa
 // span blends paint into pixels x0..x1-1 of row y at coverage cov
 // (0..255) and opacity alpha (0..256), through the mask.
 func (c *Canvas) span(y, x0, x1 int, cov, alpha uint32, m *Mask, paint *Paint) {
+	// Only opaque canvases, placed at the page origin, come here.
 	row := c.Pix[3*y*c.W:]
 	var mrow []byte // the mask's row, from its first column
 	if m != nil {

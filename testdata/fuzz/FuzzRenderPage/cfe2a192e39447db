@@ -1,0 +1,2 @@
+go test fuzz v1
+string("[1)d W b 100000000000000000 l B")

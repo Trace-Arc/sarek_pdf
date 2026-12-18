@@ -451,6 +451,18 @@ func (st *stroker) dashed(pts []Point, closed bool) {
 		st.polyline(pts, false)
 		return
 	}
+	// Without a visible area to skip to, a pattern repeated past what
+	// any page shows is drawn solid too.
+	if st.s.Visible.Empty() {
+		var length float64
+		for k := 0; k+1 < len(pts); k++ {
+			length += math.Hypot(pts[k+1].X-pts[k].X, pts[k+1].Y-pts[k].Y)
+		}
+		if length/total > 1<<20 {
+			st.polyline(pts, false)
+			return
+		}
+	}
 	// Advancing through the pattern by whole double cycles changes
 	// nothing, whatever the number of dashes; it skips the parts of
 	// segments outside the visible area without making their dashes.

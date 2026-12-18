@@ -52,7 +52,8 @@ flowchart TB
         LAYOUT["layout<br/>fragments · lines · XY-cut columns<br/>paragraphs · headings · tables<br/>formulas · drawings · bidi · OCR lines"]
         CONTENT["content<br/>content-stream interpreter<br/>glyphs · paths · image placements"]
         FONT["font<br/>encodings · CMaps · ToUnicode<br/>TrueType cmap · widths"]
-        IMAGES["images<br/>JPEG/PNG export · CCITT G3/G4<br/>rasterise for OCR"]
+        IMAGES["images<br/>JPEG/PNG export<br/>rasterise for OCR"]
+        CODECS["jpx · jbig2 · ccitt · mq<br/>JPEG 2000 · JBIG2 · CCITT G3/G4<br/>arithmetic decoder"]
         TEXTNORM["textnorm<br/>ligatures · CJK/Arabic<br/>compatibility forms"]
         PDF["pdf<br/>lexer · parser · xref/objstm · repair<br/>filters · RC4/AES · writer"]
         ORT["ort<br/>ONNX Runtime binding<br/>(build tag onnx)"]
@@ -60,7 +61,7 @@ flowchart TB
         IMGENC["imgenc (generation)<br/>JPEG pass-through · PNG predictors<br/>soft masks · Exif orientation"]
         SFNT["sfnt · shape · bidi (generation)<br/>TrueType subsetting · OpenType Layout<br/>Arabic joining · UAX #9"]
         RENDER["render (rendering)<br/>painting interpreter · colour spaces<br/>glyph outlines · images · shadings · patterns"]
-        RASTER["raster (rendering)<br/>anti-aliased coverage · strokes · dashes<br/>clip masks · blend modes · RGB canvas · PNG"]
+        RASTER["raster (rendering)<br/>anti-aliased coverage · strokes · dashes<br/>clip masks · blend modes · group layers · PNG"]
         CFF["cff · type1 (rendering)<br/>CFF and Type 1 font programs<br/>Type 2 and Type 1 charstrings"]
     end
 
@@ -94,6 +95,7 @@ flowchart TB
     CONTENT --> PDF
     FONT --> PDF
     IMAGES --> PDF
+    IMAGES --> CODECS
     ROOT --> TYPESET
     ROOT --> IMGENC
     ROOT --> SFNT
@@ -104,6 +106,7 @@ flowchart TB
     RENDER --> SFNT
     RENDER --> CFF
     RENDER --> IMAGES
+    RENDER --> CODECS
     RENDER --> PDF
     MATHOCR --> ORT
 ```
@@ -119,11 +122,15 @@ flowchart TB
 | `internal/imgenc` | Raster images for embedding: JPEG files kept as they are (DCTDecode; frame header, Adobe colour transform and Exif orientation read; metadata segments dropped), PNG files whose samples PDF takes directly kept compressed (FlateDecode with PNG predictors, indexed colour, colour-key transparency), others decoded to 8-bit gray or RGB with a soft mask for transparency. Bounded sizes; fuzzed. |
 | `internal/shape` | Script rules of shaping: Arabic joining types and forms, Arabic presentation forms and lam-alef ligatures for fonts without substitution rules; the Indic syllabic and positional categories and the vowel signs written in parts. Tables generated from the Unicode Character Database (`gen_tables.go`). |
 | `internal/sfnt` | TrueType font files for embedding, and OpenType Layout (GSUB, GPOS, GDEF, the `kern` table) for shaping: table directory (single fonts and `.ttc` collections), `cmap` formats 4 and 12, metrics, names, `OS/2` embedding permissions, and subsetting that keeps glyph indices (composite components followed). For rendering, glyph outlines (simple and composite) from fonts embedded in PDF files, which often lack the tables an installed font has, and `cmap` lookup by platform and encoding (formats 0, 4, 6 and 12). Bounds-checked and fuzzed. |
-| `internal/render` | Page rendering: interprets a page's content (ISO 32000-2 §8, §9) and paints it with `internal/raster`. Graphics state, paths, clipping (including text clipping modes), every colour space (Device, CalGray/CalRGB, ICCBased by its alternate, Lab, Indexed, Separation, DeviceN) with sampled, exponential, stitching and PostScript calculator functions; text with embedded TrueType outlines (simple and composite glyphs, `cmap` and `CIDToGIDMap` lookup), CFF and Type 1 outlines (glyphs by the encoding's names, the program's built-in encoding or CID, `.notdef` for a code without a glyph), Type 3 glyph procedures, and caller-supplied fallback fonts stretched to the PDF's widths for fonts not embedded; images of every bit depth with Decode arrays, soft masks, stencil, explicit and colour-key masks, JPEG and the codecs of `internal/images`, read a row at a time and averaged down to the size shown, axis-aligned images snapped outwards to whole pixels; axial, radial, function and mesh shadings; tiling and shading patterns; form XObjects; blend modes and luminosity and alpha soft masks (the mask's group drawn on its own canvas, at a lower resolution when very large); optional content; annotation appearances. Bounded operators, nesting, tiles, images and mesh sizes; fuzzed. |
+| `internal/render` | Page rendering: interprets a page's content (ISO 32000-2 §8, §9) and paints it with `internal/raster`. Graphics state, paths, clipping (including text clipping modes), every colour space (Device, CalGray/CalRGB, ICCBased by its alternate, Lab, Indexed, Separation, DeviceN) with sampled, exponential, stitching and PostScript calculator functions; text with embedded TrueType outlines (simple and composite glyphs, `cmap` and `CIDToGIDMap` lookup), CFF and Type 1 outlines (glyphs by the encoding's names, the program's built-in encoding or CID, `.notdef` for a code without a glyph), Type 3 glyph procedures, and caller-supplied fallback fonts stretched to the PDF's widths for fonts not embedded; images of every bit depth with Decode arrays, soft masks, stencil, explicit and colour-key masks, JPEG, JPEG 2000, JBIG2 and CCITT, read a row at a time and averaged down to the size shown, axis-aligned images snapped outwards to whole pixels; axial, radial, function and mesh shadings; tiling and shading patterns; form XObjects; blend modes and luminosity and alpha soft masks (the mask's group drawn on its own canvas, at a lower resolution when very large); transparency groups drawn on a layer of their own and composited as a whole when their opacity, blend mode or soft mask applies to them as a whole, when they are knockout groups, or when they are isolated and blend within (§11.4); JPEG 2000 images decoded at the resolution shown, with the image dictionary's colour space or the file's own and the file's opacity channel for SMaskInData; optional content; annotation appearances. Bounded operators, nesting, tiles, images and mesh sizes; fuzzed. |
 | `internal/cff` | Compact Font Format programs (version 1), as PDF files embed them (FontFile3 `/Type1C`, `/CIDFontType0C`) and as OpenType fonts with PostScript outlines carry them: INDEX and DICT structures, name-keyed fonts with their charset and built-in encoding, CID-keyed fonts with FDArray, FDSelect and per-dictionary font matrices; glyph outlines from Type 2 charstrings (hints skipped with the stems counted, flex, subroutines, the arithmetic and storage operators, accented characters). Bounded stack, nesting and operator counts; fuzzed. |
 | `internal/type1` | Type 1 font programs (FontFile): clear text and the eexec-encrypted part in binary, hexadecimal or PFB segments; FontMatrix, the built-in encoding, Subrs and CharStrings; glyph outlines from Type 1 charstrings with flex and hint replacement through the standard other subroutines, accented characters, and multiple master blending at the font's WeightVector. Bounded and fuzzed. |
-| `internal/raster` | Scan conversion: exact-area anti-aliased coverage per cell (non-zero and even-odd), curve flattening, a stroker that traces each subpath as one outline (butt, round and square caps; miter, round and bevel joins; dashes, with those outside the visible area skipped), a minimum device line width, rectangular and mask clips, an RGB canvas with opacity, per-pixel shaders and the separable and non-separable blend modes, and a streaming PNG writer. |
-| `internal/images` | Image export (JPEG pass-through, PNG), CCITT G3/G4 decoder, rasterisation of page images for OCR. |
+| `internal/raster` | Scan conversion: exact-area anti-aliased coverage per cell (non-zero and even-odd), curve flattening, a stroker that traces each subpath as one outline (butt, round and square caps; miter, round and bevel joins; dashes, with those outside the visible area skipped), a minimum device line width, rectangular and mask clips, an RGB canvas with opacity, per-pixel shaders and the separable and non-separable blend modes, layers for transparency groups (isolated, non-isolated with the backdrop removed again, knockout) composited at an opacity, blend mode and soft mask, and a streaming PNG writer. |
+| `internal/images` | Image export (JPEG and JPEG 2000 data as embedded, PNG for raw samples, CCITT and JBIG2), rasterisation of page images for OCR. |
+| `internal/jpx` | JPEG 2000 decoding (ISO/IEC 15444-1): bare codestreams and the JP2 format (colour specification, palette, component mapping, channel definitions with opacity); tiles, every progression order and progression order changes, precincts, packed packet headers, SOP and EPH markers, every code-block style, region-of-interest shifts, the reversible 5-3 and irreversible 9-7 transforms and component transforms, subsampled components. Decodes only the resolution levels a caller needs and lowers the resolution to stay within a memory bound; a truncated codestream keeps what arrived. Bounded; fuzzed. |
+| `internal/jbig2` | JBIG2 decoding (ITU-T T.88) as PDF embeds it, with global segments: generic regions (arithmetic with every template and typical prediction, or MMR), refinement regions, symbol dictionaries with refinement and aggregation, text regions (strips, reference corners, transposition, refinement), pattern dictionaries and halftone regions, page composition and striped pages. Huffman-coded symbols and text, and typical prediction in refinement regions, are reported as unsupported. Bounded; fuzzed. |
+| `internal/ccitt` | CCITT Group 3 and Group 4 fax decoding (ITU-T T.4, T.6), for CCITTFaxDecode and JBIG2's MMR coding. |
+| `internal/mq` | The adaptive binary arithmetic decoder JPEG 2000 and JBIG2 share. |
 | `internal/textnorm` | Deterministic normalisation tables (generated from the Unicode Character Database). |
 | `sarekpdf` (root) | Public API: opening, parallel extraction, page cache, search, headings, outline, highlighting, page extraction, page rendering (`RenderPage`), OCR and correction orchestration. |
 | `model` | Plain-data result types shared by all exporters and bindings. |

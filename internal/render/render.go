@@ -559,9 +559,13 @@ func (rd *renderer) fillPath(p *raster.Path, m raster.Matrix, evenOdd bool) {
 func (rd *renderer) strokePath(p *raster.Path, m raster.Matrix) {
 	gs := &rd.gs
 	rd.dev.Reset()
+	visible := gs.clip.Rect.Intersect(rd.canvas.Bounds())
+	if visible.Empty() {
+		return // clipped away
+	}
 	raster.StrokeOutline(p, raster.Stroke{Width: gs.lineWidth, Cap: gs.cap, Join: gs.join, MiterLimit: gs.miter,
 		Dash: gs.dash, DashPhase: gs.dashPhase, MinWidth: rd.opts.MinLineWidth,
-		Visible: gs.clip.Rect.Intersect(rd.canvas.Bounds())}, m, &rd.dev)
+		Visible: visible}, m, &rd.dev)
 	if gs.strokeCS.pattern {
 		rd.fillPattern(&rd.dev, raster.NonZero, gs.strokePat, gs.strokeRes, gs.strokeC, gs.strokeCS, gs.strokeAlp)
 		return
@@ -830,15 +834,81 @@ func (rd *renderer) drawForm(s *pdf.Stream, ref pdf.Ref, res pdf.Dict, extra ras
 	if ref != (pdf.Ref{}) {
 		rd.active[ref] = true
 	}
+	parent, layer := rd.canvas, rd.groupLayer(s, formRes)
+	if layer != nil {
+		// The group's own content starts with no alpha, blend mode or
+		// soft mask: those apply to the group as a whole (§11.6.6).
+		rd.canvas = layer
+		rd.gs.fillAlpha, rd.gs.strokeAlp, rd.gs.blend, rd.gs.smask = 1, 1, raster.Normal, nil
+	}
 	rd.depth++
 	rd.run(dec.Data, formRes)
 	rd.depth--
+	if layer != nil {
+		rd.canvas = parent
+		parent.Composite(layer, savedGS.fillAlpha, savedGS.blend, savedGS.smask)
+	}
 	if ref != (pdf.Ref{}) {
 		delete(rd.active, ref)
 	}
 	rd.gs = savedGS
 	rd.stack = rd.stack[:min(savedStack, len(rd.stack))]
 	rd.tm, rd.tlm, rd.path, rd.patBase = savedTm, savedTlm, savedPath, savedBase
+}
+
+// maxLayerBytes bounds the memory one transparency group drawn apart may
+// take; a larger group is drawn straight onto what lies beneath it.
+const maxLayerBytes = 96 << 20
+
+// groupLayer returns the canvas a transparency group form is drawn on
+// apart, or nil when drawing it straight onto the page gives the same
+// result: a group is drawn apart when it is a knockout group, when it
+// is painted at an opacity, blend mode or soft mask that applies to it
+// as a whole, or when it is isolated and its content blends.
+func (rd *renderer) groupLayer(s *pdf.Stream, res pdf.Dict) *raster.Canvas {
+	r := rd.r
+	g := r.Dict(s.Dict["Group"])
+	if g == nil || r.Name(g["S"]) != "Transparency" || rd.hidden > 0 {
+		return nil
+	}
+	isolated, _ := r.Resolve(g["I"]).(pdf.Boolean)
+	knockout, _ := r.Resolve(g["K"]).(pdf.Boolean)
+	gs := rd.gs
+	if !bool(knockout) && gs.fillAlpha >= 1 && gs.blend == raster.Normal && gs.smask == nil && !(bool(isolated) && blends(r, res)) {
+		return nil
+	}
+	area := gs.clip.Rect.Intersect(rd.canvas.Bounds())
+	if m := gs.clip.Mask; m != nil {
+		area = area.Intersect(m.R)
+	}
+	if area.Empty() {
+		return nil
+	}
+	per := 4
+	if !isolated {
+		per += 3
+	}
+	if knockout {
+		per += 4
+	}
+	if (area.X1-area.X0)*(area.Y1-area.Y0) > maxLayerBytes/per {
+		return nil
+	}
+	return raster.NewLayer(rd.canvas, area, bool(isolated), bool(knockout))
+}
+
+// blends reports whether resources set a blend mode other than Normal.
+func blends(r *pdf.Reader, res pdf.Dict) bool {
+	for _, o := range r.Dict(res["ExtGState"]) {
+		bm := r.Resolve(r.Dict(o)["BM"])
+		if a, ok := bm.(pdf.Array); ok && len(a) > 0 {
+			bm = r.Resolve(a[0])
+		}
+		if n, ok := bm.(pdf.Name); ok && n != "Normal" && n != "Compatible" {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- optional content (§8.11) ----

@@ -1,14 +1,14 @@
-package images
+// Package ccitt decodes CCITT Group 3 and Group 4 fax data (ITU-T T.4
+// and T.6), written from the recommendations' code tables.
+package ccitt
 
 import (
 	"errors"
 	"strings"
 )
 
-// CCITT Group 3 / Group 4 fax decoding (ITU-T T.4 / T.6), written from
-// the recommendations' code tables.
-
-type ccittParams struct {
+// Params are the coding parameters (ISO 32000-2 Table 11).
+type Params struct {
 	K          int
 	Columns    int
 	Rows       int
@@ -110,7 +110,7 @@ func (b *bitReader) peek(n int) (uint16, bool) {
 
 func (b *bitReader) align() { b.pos = (b.pos + 7) &^ 7 }
 
-var errCCITT = errors.New("ccitt: invalid code")
+var ErrInvalid = errors.New("ccitt: invalid code")
 
 // run reads one complete run length (make-up codes plus a terminating code).
 func (b *bitReader) run(white bool) (int, error) {
@@ -125,7 +125,7 @@ func (b *bitReader) run(white bool) (int, error) {
 		for n := uint8(1); n <= 13; n++ {
 			bit, ok := b.bit()
 			if !ok {
-				return total, errCCITT
+				return total, ErrInvalid
 			}
 			code = code<<1 | bit
 			if v, ok := t[codeKey{n, code}]; ok {
@@ -138,7 +138,7 @@ func (b *bitReader) run(white bool) (int, error) {
 			}
 		}
 		if !found {
-			return total, errCCITT
+			return total, ErrInvalid
 		}
 	}
 }
@@ -168,14 +168,14 @@ func (b *bitReader) mode() (int, error) {
 		{6, 3, modeVR2}, {6, 2, modeVL2}, {7, 3, modeVR3}, {7, 2, modeVL3}, {12, 1, modeEOL}} {
 		v, ok := b.peek(c.n)
 		if !ok {
-			return 0, errCCITT
+			return 0, ErrInvalid
 		}
 		if v == c.bits {
 			b.pos += c.n
 			return c.mode, nil
 		}
 	}
-	return 0, errCCITT
+	return 0, ErrInvalid
 }
 
 // skipEOL consumes an EOL (with optional fill bits) if present.
@@ -200,8 +200,42 @@ func (b *bitReader) skipEOL() bool {
 	}
 }
 
-// decodeCCITT returns one byte per pixel: 0 = black, 255 = white.
-func decodeCCITT(data []byte, p ccittParams) ([]byte, int, error) {
+// Decode returns one byte per pixel (0 black, 255 white) and the
+// number of rows.
+func Decode(data []byte, p Params) ([]byte, int, error) {
+	out, rows, _, err := decode(data, p)
+	return out, rows, err
+}
+
+// MMR decodes a w x h Group 4 bitmap as JBIG2 codes it (T.88 6.2.6):
+// one byte per pixel, 1 black, and the number of bytes the data took,
+// with an end-of-block code after the rows counted in.
+func MMR(data []byte, w, h int) ([]byte, int, error) {
+	out, rows, pos, err := decode(data, Params{K: -1, Columns: w, Rows: h})
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range out {
+		out[i] = 1 - out[i]/255
+	}
+	for len(out) < w*h {
+		out = append(out, 0)
+	}
+	if rows < h {
+		return nil, 0, ErrInvalid
+	}
+	// EOFB: two EOL codes, 000000000001 twice.
+	br := &bitReader{data: data, pos: pos}
+	if v, ok := br.peek(12); ok && v == 1 {
+		br.pos += 12
+		if v, ok := br.peek(12); ok && v == 1 {
+			pos += 24
+		}
+	}
+	return out, (pos + 7) / 8, nil
+}
+
+func decode(data []byte, p Params) ([]byte, int, int, error) {
 	w := p.Columns
 	if w <= 0 {
 		w = 1728
@@ -239,7 +273,7 @@ func decodeCCITT(data []byte, p ccittParams) ([]byte, int, error) {
 			if rows > 0 && (p.EndOfBlock || p.Rows <= 0) {
 				break // EOFB or trailing garbage after the image
 			}
-			return out, rows, err
+			return out, rows, br.pos, err
 		}
 		row := make([]byte, w)
 		color := byte(255)
@@ -266,7 +300,7 @@ func decodeCCITT(data []byte, p ccittParams) ([]byte, int, error) {
 			break
 		}
 	}
-	return out, rows, nil
+	return out, rows, br.pos, nil
 }
 
 func decode1DRow(br *bitReader, w int) ([]int, error) {
@@ -323,12 +357,12 @@ func decode2DRow(br *bitReader, ref []int, w int) ([]int, error) {
 			changes = append(changes, start+r1, start+r1+r2)
 			a0 = start + r1 + r2
 		case modeEOL:
-			return nil, errCCITT
+			return nil, ErrInvalid
 		default:
 			d := map[int]int{modeV0: 0, modeVR1: 1, modeVR2: 2, modeVR3: 3, modeVL1: -1, modeVL2: -2, modeVL3: -3}[m]
 			a1 := b1 + d
 			if a1 < 0 || a1 > w {
-				return nil, errCCITT
+				return nil, ErrInvalid
 			}
 			changes = append(changes, a1)
 			a0 = a1

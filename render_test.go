@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -392,12 +393,18 @@ func FuzzRenderPage(f *testing.F) {
 	f.Add("BI /W 2 /H 2 /CS /G /BPC 8 ID \x00\xff\xff\x00 EI")
 	f.Add("BT /F2 50 Tf 0 10 Td (AB) Tj /F3 50 Tf (\\300B) Tj /F4 50 Tf <000A0014> Tj ET")
 	f.Add("/Mul gs 1 0 0 rg 0 0 50 50 re f /Msk gs 0 0 1 rg 20 20 60 60 re f")
+	f.Add("q 50 0 0 40 0 0 cm /J Do Q q 1 0 0 rg 48 0 0 24 10 50 cm /B Do Q")
+	f.Add("/H gs /GK Do /Mul gs /GI Do 1 0 0 rg 0 0 50 50 re f")
+	jpx, _ := os.ReadFile("internal/jpx/testdata/rpcl.j2k")
+	jb, _ := os.ReadFile("internal/jbig2/testdata/page.jb2")
+	jbg, _ := os.ReadFile("internal/jbig2/testdata/globals.jb2")
 	cff := stream("/Subtype /Type1C", string(testfont.CFF()))
 	t1 := stream("", string(testfont.Type1(false)))
 	cid := stream("/Subtype /CIDFontType0C", string(testfont.CIDCFF()))
 	f.Fuzz(func(t *testing.T, content string) {
 		pdf := onePage(100, 100, "/Font << /F1 5 0 R /F2 7 0 R /F3 8 0 R /F4 9 0 R >> /Shading << /Sh 6 0 R >> "+
-			"/ExtGState << /Mul << /BM /Multiply >> /Msk << /SMask << /S /Luminosity /G 15 0 R >> >> >>", content,
+			"/XObject << /J 18 0 R /B 19 0 R /GK 21 0 R /GI 22 0 R >> "+
+			"/ExtGState << /Mul << /BM /Multiply >> /H << /ca 0.5 >> /Msk << /SMask << /S /Luminosity /G 15 0 R >> >> >>", content,
 			"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
 			"<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [50 50 0 50 50 40] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>",
 			"<< /Type /Font /Subtype /Type1 /BaseFont /C /FontDescriptor 10 0 R >>",
@@ -409,7 +416,12 @@ func FuzzRenderPage(f *testing.F) {
 			cff, t1,
 			stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100]", content),
 			"<< /Type /FontDescriptor /FontName /D /Flags 4 /FontFile3 17 0 R >>",
-			cid)
+			cid,
+			stream("/Type /XObject /Subtype /Image /Width 41 /Height 29 /Filter /JPXDecode /SMaskInData 1", string(jpx)),
+			stream("/Type /XObject /Subtype /Image /Width 48 /Height 24 /ImageMask true /Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 20 0 R >>", string(jb)),
+			stream("", string(jbg)),
+			stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /K true >>", content),
+			stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /I true >>", content))
 		doc, err := sarekpdf.OpenBytes(pdf)
 		if err != nil {
 			return
