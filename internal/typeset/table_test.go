@@ -416,10 +416,10 @@ func images(t testing.TB, tr *Tree) [][]PlacedImage {
 
 func TestImagePlacementAndScaling(t *testing.T) {
 	tr := newTree(t)
-	tr.Image(tr.Root(), Style{Size: 10, Align: AlignCenter}, 40, 20, 7)
-	tr.Image(tr.Root(), Style{Size: 10}, 200, 50, 8) // too wide: shrunk to 100x25
+	a := tr.Image(tr.Root(), Style{Size: 10, Align: AlignCenter}, 40, 20, 7)
+	b := tr.Image(tr.Root(), Style{Size: 10}, 200, 50, 8) // too wide: shrunk to 100x25
 	got := images(t, tr)[0]
-	want := []PlacedImage{{X: 40, Y: 10, W: 40, H: 20, Ref: 7}, {X: 10, Y: 30, W: 100, H: 25, Ref: 8}}
+	want := []PlacedImage{{X: 40, Y: 10, W: 40, H: 20, Ref: 7, Node: a}, {X: 10, Y: 30, W: 100, H: 25, Ref: 8, Node: b}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
 	}

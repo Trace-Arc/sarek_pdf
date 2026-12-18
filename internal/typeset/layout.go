@@ -24,6 +24,7 @@ type Fragment struct {
 	// the run by justification.
 	WordSpacing float32
 	Style       StyleID
+	Node        NodeID // the text node the run comes from
 	RTL         bool
 	off, n      uint32  // text span in the page's text buffer
 	top         float32 // top of the run's line, for splitting cells
@@ -48,7 +49,8 @@ type Rect struct {
 // corner. Images are painted after the rects and before the text.
 type PlacedImage struct {
 	X, Y, W, H float32
-	Ref        int // as given to Tree.Image
+	Ref        int    // as given to Tree.Image
+	Node       NodeID // the image element
 }
 
 // Page is one laid-out page. A Page passed to the Layout callback is
@@ -536,7 +538,7 @@ func (e *engine) image(id NodeID, st *Style, x, w float32) error {
 			off = free
 		}
 	}
-	e.f.out.images = append(e.f.out.images, PlacedImage{X: x + off, Y: e.f.top + e.f.y, W: iw, H: ih, Ref: info.ref})
+	e.f.out.images = append(e.f.out.images, PlacedImage{X: x + off, Y: e.f.top + e.f.y, W: iw, H: ih, Ref: info.ref, Node: id})
 	e.advance(ih)
 	if !e.f.paged {
 		e.f.out.cuts = append(e.f.out.cuts, e.f.y)

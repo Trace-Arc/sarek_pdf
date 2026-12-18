@@ -25,6 +25,7 @@ type item struct {
 	off   uint32  // word: start in Tree.text
 	n     uint32  // word: byte length; space: number of spaces
 	style StyleID
+	node  NodeID // the text node the item comes from
 	kind  itemKind
 	level uint8 // bidi embedding level, when the paragraph has levels
 	// glue marks a word that may start a new line with no space before
@@ -89,7 +90,11 @@ func (e *engine) collectParagraph(block StyleID, first, end NodeID) bool {
 func (e *engine) collect(id NodeID) {
 	n := &e.t.nodes[id]
 	if n.kind == textNode {
+		from := len(e.items)
 		e.addText(n.style, e.t.text[n.off:n.off+n.n], n.off)
+		for i := from; i < len(e.items); i++ {
+			e.items[i].node = id
+		}
 		return
 	}
 	if e.t.styles.list[n.style].Display == None {
@@ -661,9 +666,9 @@ func (e *engine) emitLines(block *Style, from, to int, x0, w float32) {
 					cur = -1 // text after a tab starts a new run at the tab stop
 					continue
 				}
-				if cur < 0 || out.frags[cur].Style != it.style {
+				if cur < 0 || out.frags[cur].Style != it.style || out.frags[cur].Node != it.node {
 					out.frags = append(out.frags, Fragment{X: left + x + extra, Y: baseline, top: top,
-						Style: it.style, WordSpacing: ws, off: uint32(len(out.text))})
+						Style: it.style, Node: it.node, WordSpacing: ws, off: uint32(len(out.text))})
 					cur = len(out.frags) - 1
 				}
 				f := &out.frags[cur]
@@ -715,7 +720,7 @@ func (e *engine) emitBidiLine(ln *line, left, x0, baseline, top, ws float32) {
 		it := &items[i]
 		lv := it.level
 		if n := len(runs); n > 0 && it.kind != itTab && items[i-1].kind != itTab &&
-			runs[n-1].level == lv && items[runs[n-1].start].style == it.style {
+			runs[n-1].level == lv && items[runs[n-1].start].style == it.style && items[runs[n-1].start].node == it.node {
 			runs[n-1].end = i + 1
 			continue
 		}
@@ -751,7 +756,7 @@ func (e *engine) emitBidiLine(ln *line, left, x0, baseline, top, ws float32) {
 			x = e.tabEnd(&items[r.start], x0+x) - x0
 			continue
 		}
-		f := Fragment{X: left + x, Y: baseline, top: top, Style: items[r.start].style,
+		f := Fragment{X: left + x, Y: baseline, top: top, Style: items[r.start].style, Node: items[r.start].node,
 			WordSpacing: ws, RTL: r.level&1 == 1, off: uint32(len(out.text))}
 		for i := r.start; i < r.end; i++ {
 			f.Width += e.appendItem(&items[i], ws)

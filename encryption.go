@@ -54,7 +54,8 @@ const (
 type SaveOption func(*saveConfig)
 
 type saveConfig struct {
-	enc *Encryption
+	enc  *Encryption
+	tags *Tags
 }
 
 // WithEncryption encrypts the saved file.
