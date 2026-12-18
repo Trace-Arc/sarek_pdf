@@ -260,3 +260,28 @@ func TestDashesOutsideVisibleArea(t *testing.T) {
 		t.Errorf("a line 7e8 long made %d path operations", n)
 	}
 }
+
+// TestDashesWithoutVisibleArea: a dashed line far longer than any page,
+// with no visible area to skip to, still finishes.
+func TestDashesWithoutVisibleArea(t *testing.T) {
+	var p Path
+	p.MoveTo(0, 0)
+	p.LineTo(1e17, 0)
+	var out Path
+	StrokeOutline(&p, Stroke{Width: 1, Dash: []float64{1}}, Matrix{1, 0, 0, 1, 0, 0}, &out)
+	if len(out.Points) == 0 {
+		t.Fatal("nothing stroked")
+	}
+}
+
+// TestFillHugeCoordinates: edges whose ends overflow do not stall the
+// scan.
+func TestFillHugeCoordinates(t *testing.T) {
+	var p Path
+	p.MoveTo(1, 0)
+	p.LineTo(math.Inf(1), 2e125)
+	p.LineTo(2e186, math.Inf(1))
+	p.Close()
+	var r Rasterizer
+	r.Fill(&p, NonZero, Rect{0, 0, 100, 100}, func(y, x0, x1 int, cov uint8) {})
+}

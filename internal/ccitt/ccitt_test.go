@@ -1,4 +1,4 @@
-package images
+package ccitt
 
 import (
 	"bytes"
@@ -23,7 +23,7 @@ func TestCCITTGroup4(t *testing.T) {
 	}
 	zr, _ := gzip.NewReader(bytes.NewReader(gz))
 	want, _ := io.ReadAll(zr)
-	got, rows, err := decodeCCITT(data, ccittParams{K: -1, Columns: 803, Rows: 211, EndOfBlock: true, BlackIs1: true})
+	got, rows, err := Decode(data, Params{K: -1, Columns: 803, Rows: 211, EndOfBlock: true, BlackIs1: true})
 	if err != nil || rows != 211 {
 		t.Fatalf("rows=%d err=%v", rows, err)
 	}
@@ -42,7 +42,7 @@ func TestCCITT1D(t *testing.T) {
 	// Hand-encoded G3 1D row of width 16: 4 white (1011), 8 black
 	// (000101), 4 white (1011) → bits 1011 000101 1011 + padding.
 	data := []byte{0b10110001, 0b01101100}
-	got, rows, err := decodeCCITT(data, ccittParams{K: 0, Columns: 16, Rows: 1})
+	got, rows, err := Decode(data, Params{K: 0, Columns: 16, Rows: 1})
 	if err != nil || rows != 1 {
 		t.Fatalf("rows=%d err=%v", rows, err)
 	}

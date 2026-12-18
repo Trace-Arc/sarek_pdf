@@ -11,6 +11,9 @@ import (
 	"image/jpeg"
 	"image/png"
 
+	"github.com/Trace-Arc/sarek_pdf/internal/ccitt"
+	"github.com/Trace-Arc/sarek_pdf/internal/jbig2"
+	"github.com/Trace-Arc/sarek_pdf/internal/jpx"
 	"github.com/Trace-Arc/sarek_pdf/internal/pdf"
 	"github.com/Trace-Arc/sarek_pdf/model"
 )
@@ -40,7 +43,11 @@ func Convert(r *pdf.Reader, s *pdf.Stream, bbox model.Rect, decode bool) *model.
 		img.Format, img.Data = "jp2", res.Data
 		return img
 	case "JBIG2Decode":
-		img.Format, img.Data = "jbig2", res.Data
+		if g := jbig2Image(r, d, res.Data, res.RemainingParms, w, h); g != nil {
+			img.Format, img.Data = "png", encodePNG(g)
+		} else {
+			img.Format, img.Data = "jbig2", res.Data
+		}
 		return img
 	case "CCITTFaxDecode":
 		if g := ccittImage(r, d, res.Data, res.RemainingParms, w, h); g != nil {
@@ -247,8 +254,7 @@ func rawImage(r *pdf.Reader, d pdf.Dict, data []byte, w, h int) image.Image {
 	return out
 }
 
-// ErrUndecodable is returned for image codecs sarek_pdf cannot rasterise
-// (JPEG 2000, JBIG2).
+// ErrUndecodable is returned for image data sarek_pdf cannot rasterise.
 var ErrUndecodable = errors.New("images: unsupported image codec")
 
 // Decode rasterises an image XObject (or inline image) for OCR.
@@ -274,13 +280,20 @@ func Decode(r *pdf.Reader, s *pdf.Stream) (image.Image, error) {
 		if img := ccittImage(r, d, res.Data, res.RemainingParms, w, h); img != nil {
 			return img, nil
 		}
-		return nil, errCCITT
+		return nil, ccitt.ErrInvalid
+	case "JBIG2Decode":
+		if img := jbig2Image(r, d, res.Data, res.RemainingParms, w, h); img != nil {
+			return img, nil
+		}
+		return nil, fmt.Errorf("%w: JBIG2Decode", ErrUndecodable)
+	case "JPXDecode":
+		return jpxImage(res.Data)
 	}
 	return nil, fmt.Errorf("%w: %s", ErrUndecodable, res.Remaining)
 }
 
 func ccittImage(r *pdf.Reader, d pdf.Dict, data []byte, parms pdf.Dict, w, h int) *image.Gray {
-	p := ccittParams{K: r.Int(parms["K"], 0), Columns: r.Int(parms["Columns"], w), Rows: r.Int(parms["Rows"], h),
+	p := ccitt.Params{K: r.Int(parms["K"], 0), Columns: r.Int(parms["Columns"], w), Rows: r.Int(parms["Rows"], h),
 		EndOfBlock: true}
 	if b, ok := r.Resolve(parms["BlackIs1"]).(pdf.Boolean); ok {
 		p.BlackIs1 = bool(b)
@@ -291,7 +304,7 @@ func ccittImage(r *pdf.Reader, d pdf.Dict, data []byte, parms pdf.Dict, w, h int
 	if b, ok := r.Resolve(parms["EndOfBlock"]).(pdf.Boolean); ok {
 		p.EndOfBlock = bool(b)
 	}
-	pix, rows, err := decodeCCITT(data, p)
+	pix, rows, err := ccitt.Decode(data, p)
 	if rows == 0 || (err != nil && rows < h/2) {
 		return nil
 	}
@@ -304,4 +317,74 @@ func ccittImage(r *pdf.Reader, d pdf.Dict, data []byte, parms pdf.Dict, w, h int
 		}
 	}
 	return g
+}
+
+// jbig2Image decodes JBIG2 data with its global segments (§7.4.7) as a
+// grey image of the dictionary's size, 0 black.
+func jbig2Image(r *pdf.Reader, d pdf.Dict, data []byte, parms pdf.Dict, w, h int) *image.Gray {
+	var globals []byte
+	if gs := r.Stream(parms["JBIG2Globals"]); gs != nil {
+		res, err := r.DecodeStream(gs)
+		if err != nil && len(res.Data) == 0 {
+			return nil
+		}
+		globals = res.Data
+	}
+	// The page is the image: allow some slack over its declared size.
+	bm, err := jbig2.Decode(data, globals, max(2*w*h, 1<<20))
+	if err != nil {
+		return nil
+	}
+	g := image.NewGray(image.Rect(0, 0, w, h))
+	for i := range g.Pix {
+		g.Pix[i] = 255
+	}
+	for y := 0; y < h && y < bm.H; y++ {
+		row := g.Pix[y*g.Stride:]
+		for x := 0; x < w && x < bm.W; x++ {
+			if bm.At(x, y) == 1 {
+				row[x] = 0
+			}
+		}
+	}
+	// /Decode [1 0] inverts.
+	if dec := r.Numbers(d["Decode"]); len(dec) >= 2 && dec[0] > dec[1] {
+		for i := range g.Pix {
+			g.Pix[i] = 255 - g.Pix[i]
+		}
+	}
+	return g
+}
+
+// jpxImage decodes a JPEG 2000 image by its own colour channels.
+func jpxImage(data []byte) (image.Image, error) {
+	if w, h, _, err := jpx.Config(data); err != nil || w <= 0 || h <= 0 || w > MaxPixels/h {
+		return nil, fmt.Errorf("%w: JPXDecode", ErrUndecodable)
+	}
+	img, err := jpx.Decode(data, jpx.Options{MaxPixels: MaxPixels})
+	if err != nil {
+		return nil, err
+	}
+	rect := image.Rect(0, 0, img.Width, img.Height)
+	switch img.Comps {
+	case 1, 2:
+		g := image.NewGray(rect)
+		for i := range g.Pix {
+			g.Pix[i] = img.Pix[i*img.Comps]
+		}
+		return g, nil
+	case 3:
+		m := image.NewRGBA(rect)
+		for i := 0; i < img.Width*img.Height; i++ {
+			copy(m.Pix[4*i:4*i+3], img.Pix[3*i:3*i+3])
+			m.Pix[4*i+3] = 255
+		}
+		return m, nil
+	default:
+		m := image.NewCMYK(rect)
+		for i := 0; i < img.Width*img.Height; i++ {
+			copy(m.Pix[4*i:4*i+4], img.Pix[img.Comps*i:img.Comps*i+4])
+		}
+		return m, nil
+	}
 }

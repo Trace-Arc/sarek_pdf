@@ -369,8 +369,9 @@ type Image struct {
 	BBox   Rect
 	Width  int // pixels
 	Height int
-	// Format is "jpeg", "png", "jp2", "jbig2", "ccitt" or "" when the
-	// data was not extracted.
+	// Format is "jpeg", "png", "jp2" (JPEG 2000 data as embedded),
+	// "jbig2" or "ccitt" (the embedded data, when it could not be
+	// decoded to PNG) or "" when the data was not extracted.
 	Format string
 	Data   []byte
 	// OCRSource is true when the text of this image was recognised by OCR

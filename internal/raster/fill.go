@@ -83,6 +83,9 @@ func (r *Rasterizer) line(a, b Point) {
 		b.X = a.X + (b.X-a.X)*(bot-a.Y)/(b.Y-a.Y)
 		b.Y = bot
 	}
+	if math.IsNaN(a.X+b.X) || math.IsInf(a.Y, 0) || math.IsInf(b.Y, 0) {
+		return // clipping an edge with an infinite end
+	}
 	a.X = math.Max(r.cx0, math.Min(r.cx1, a.X))
 	b.X = math.Max(r.cx0, math.Min(r.cx1, b.X))
 	dxdy := (b.X - a.X) / (b.Y - a.Y)
@@ -99,7 +102,7 @@ func (r *Rasterizer) line(a, b Point) {
 // rowPiece adds the part of an edge within one row, from x0 to x1,
 // covering dy of the row's height (signed by direction).
 func (r *Rasterizer) rowPiece(row int, x0, x1 float64, dy float32) {
-	if dy == 0 {
+	if dy == 0 || math.IsNaN(x0+x1) {
 		return
 	}
 	idx := row - r.clip.Y0
