@@ -29,7 +29,23 @@ type Options struct {
 	// Annotations draws the annotations' appearances, as readers show
 	// them.
 	Annotations bool
+	// Overprint chooses whether overprinting is shown (§8.6.7).
+	Overprint Overprint
 }
+
+// Overprint is when overprinting is simulated.
+type Overprint uint8
+
+const (
+	// OverprintAuto shows overprinting in PDF/X documents, which are
+	// made for print and assume it, as readers do by default.
+	OverprintAuto Overprint = iota
+	// OverprintOn always shows it.
+	OverprintOn
+	// OverprintOff never shows it: every colour paints over what is
+	// beneath.
+	OverprintOff
+)
 
 // Fallback holds the fonts used in place of fonts a PDF does not embed:
 // for sans-serif, serif and monospaced text, each regular, bold, italic
@@ -63,6 +79,7 @@ func Page(ctx context.Context, r *pdf.Reader, fonts *font.Loader, pg pdf.Page, o
 	base := raster.Matrix{m[0], m[1], m[2], m[3], m[4], m[5]}.Mul(raster.Matrix{opts.Scale, 0, 0, opts.Scale, 0, 0})
 	rd.base, rd.patBase = base, base
 	rd.ocOff = rd.hiddenGroups()
+	rd.showOverprint = opts.Overprint == OverprintOn || opts.Overprint == OverprintAuto && isPDFX(r)
 	rd.gs = newGState(base, rd.canvas.Bounds())
 	rd.runPage(pg)
 	if opts.Annotations {
@@ -116,6 +133,8 @@ type gstate struct {
 	fillAlpha, strokeAlp float64
 	blend                raster.BlendMode
 	smask                *raster.Mask // the soft mask, in device pixels
+	strokeOP, fillOP     bool         // overprint (OP, op)
+	opm                  int          // overprint mode (OPM)
 	// Text state.
 	font                         *font.Font
 	size                         float64
@@ -131,13 +150,15 @@ func newGState(ctm raster.Matrix, bounds raster.Rect) gstate {
 }
 
 type renderer struct {
-	ctx    context.Context
-	r      *pdf.Reader
-	fonts  *font.Loader
-	opts   Options
-	canvas *raster.Canvas
-	rast   raster.Rasterizer
-	base   raster.Matrix // the page's default space
+	ctx   context.Context
+	r     *pdf.Reader
+	fonts *font.Loader
+	opts  Options
+	// showOverprint is whether overprinting is simulated.
+	showOverprint bool
+	canvas        *raster.Canvas
+	rast          raster.Rasterizer
+	base          raster.Matrix // the page's default space
 	// patBase is the space patterns are defined in: the page's, or that
 	// of the form or glyph being drawn (§8.7.2).
 	patBase raster.Matrix
@@ -551,7 +572,8 @@ func (rd *renderer) fillPath(p *raster.Path, m raster.Matrix, evenOdd bool) {
 		return
 	}
 	cr, cg, cb := gs.fillCS.rgb(gs.fillC)
-	rd.fill(&rd.dev, rule, gs.clip, raster.Paint{R: cr, G: cg, B: cb, Alpha: gs.fillAlpha})
+	rd.fill(&rd.dev, rule, gs.clip, raster.Paint{R: cr, G: cg, B: cb, Alpha: gs.fillAlpha,
+		Over: rd.overprint(gs.fillOP, gs.fillCS, gs.fillC)})
 }
 
 // strokePath strokes path (user space, transformed by m) with the
@@ -574,7 +596,8 @@ func (rd *renderer) strokePath(p *raster.Path, m raster.Matrix) {
 		return
 	}
 	cr, cg, cb := gs.strokeCS.rgb(gs.strokeC)
-	rd.fill(&rd.dev, raster.NonZero, gs.clip, raster.Paint{R: cr, G: cg, B: cb, Alpha: gs.strokeAlp})
+	rd.fill(&rd.dev, raster.NonZero, gs.clip, raster.Paint{R: cr, G: cg, B: cb, Alpha: gs.strokeAlp,
+		Over: rd.overprint(gs.strokeOP, gs.strokeCS, gs.strokeC)})
 }
 
 func (rd *renderer) extGState(res pdf.Dict) {
@@ -628,6 +651,18 @@ func (rd *renderer) extGState(res pdf.Dict) {
 				break
 			}
 		}
+	}
+	if b, ok := r.Resolve(d["OP"]).(pdf.Boolean); ok {
+		gs.strokeOP = bool(b)
+		if _, set := d["op"]; !set {
+			gs.fillOP = bool(b)
+		}
+	}
+	if b, ok := r.Resolve(d["op"]).(pdf.Boolean); ok {
+		gs.fillOP = bool(b)
+	}
+	if v, ok := pdf.Num(r.Resolve(d["OPM"])); ok {
+		gs.opm = int(v)
 	}
 	if o, ok := d["SMask"]; ok {
 		if sd := r.Dict(o); sd != nil {
@@ -998,6 +1033,7 @@ func (rd *renderer) visible(o pdf.Object) bool {
 
 func (rd *renderer) annotations(pg pdf.Page) {
 	r := rd.r
+	need := rd.needAppearances()
 	for _, a := range r.Array(pg.Dict["Annots"]) {
 		d := r.Dict(a)
 		if d == nil || r.Name(d["Subtype"]) == "Popup" {
@@ -1017,6 +1053,10 @@ func (rd *renderer) annotations(pg pdf.Page) {
 			s = v
 		case pdf.Dict:
 			s = r.Stream(v[r.Name(d["AS"])])
+		}
+		ref, _ := r.Dict(d["AP"])["N"].(pdf.Ref)
+		if built := rd.widgetAppearance(d, s, need); built != s {
+			s, ref = built, pdf.Ref{}
 		}
 		rect := r.Numbers(d["Rect"])
 		if s == nil || len(rect) != 4 {
@@ -1051,7 +1091,6 @@ func (rd *renderer) annotations(pg pdf.Page) {
 		fit := raster.Matrix{sx, 0, 0, sy, x0 - lo.X*sx, y0 - lo.Y*sy}
 		rd.gs = newGState(rd.base, rd.canvas.Bounds())
 		rd.stack = rd.stack[:0]
-		ref, _ := r.Dict(d["AP"])["N"].(pdf.Ref)
 		rd.drawForm(s, ref, pg.Resources, fit)
 	}
 }

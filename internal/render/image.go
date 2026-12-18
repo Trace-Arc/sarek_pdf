@@ -75,6 +75,7 @@ func (rd *renderer) drawImage(s *pdf.Stream, res pdf.Dict) {
 		px.rgb = resample(src, nw, nh)
 		if m := rd.mask(s, res, nw, nh); m != nil {
 			px.alpha = resample(m, nw, nh)
+			rd.unblend(s, res, px)
 		} else if own != nil {
 			px.alpha = resample(own, nw, nh)
 		}
@@ -432,6 +433,38 @@ func ycc(y, cb, cr uint8) (uint8, uint8, uint8) {
 		return uint8(v + 0.5)
 	}
 	return c(yy + 1.402*r), c(yy - 0.344136*b - 0.714136*r), c(yy + 1.772*b)
+}
+
+// unblend undoes the pre-blending of an image with the matte colour its
+// soft mask names (§11.6.5.3): c = m + (c' - m) / alpha. Pre-blended
+// samples average linearly, so it applies as well to the image reduced
+// to the size it is shown at.
+func (rd *renderer) unblend(s *pdf.Stream, res pdf.Dict, px *pixels) {
+	r := rd.r
+	sm := r.Stream(s.Dict["SMask"])
+	if sm == nil {
+		return
+	}
+	matte := r.Numbers(sm.Dict["Matte"])
+	cs := rd.colorSpaceOf(s.Dict["ColorSpace"], res, 0)
+	if cs.kind == csIndexed && cs.base != nil {
+		cs = cs.base
+	}
+	if len(matte) == 0 || len(matte) != cs.n || cs.pattern {
+		return
+	}
+	mr, mg, mb := cs.rgb(matte)
+	m := [3]int{int(mr), int(mg), int(mb)}
+	for i, a := range px.alpha {
+		if a == 0 || a == 255 {
+			continue
+		}
+		for k := 0; k < 3; k++ {
+			c := &px.rgb[3*i+k]
+			v := float64(m[k]) + float64(int(*c)-m[k])*255/float64(a)
+			*c = uint8(max(0, min(255, math.Round(v))))
+		}
+	}
 }
 
 // mask returns the transparency of an image: its soft mask (SMask), its

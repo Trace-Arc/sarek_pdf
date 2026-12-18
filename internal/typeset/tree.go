@@ -359,3 +359,11 @@ func (t *Tree) display(id NodeID) Display {
 
 // blockLevel reports whether a display value starts a block box.
 func blockLevel(d Display) bool { return d == Block || d == Table || d == Replaced }
+
+// Parent returns the element a node belongs to, NoNode for the root.
+func (t *Tree) Parent(id NodeID) NodeID {
+	if id <= 0 || int(id) >= len(t.nodes) {
+		return NoNode
+	}
+	return t.nodes[id].parent
+}

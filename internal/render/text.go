@@ -119,7 +119,7 @@ func (rd *renderer) show(s []byte, res pdf.Dict) {
 		if draw || mode >= 4 {
 			rd.drawGlyph(f, gf, g, trm, res, mode)
 		}
-		tx := g.Width*gs.size + gs.charSp
+		tx := gf.advance(g)*gs.size + gs.charSp
 		if g.Space {
 			tx += gs.wordSp
 		}
@@ -552,6 +552,18 @@ func (gf *glyphFont) nameFromText(g font.Glyph, has func(string) bool) string {
 }
 
 // glyphIndex finds the glyph for a code (§9.6.5.4, §9.7.4.2).
+// advance is a glyph's width per unit of font size: the width the PDF
+// gives it, or the font program's own where it gives none.
+func (gf *glyphFont) advance(g font.Glyph) float64 {
+	if !g.NoWidth || gf.tt == nil || gf.upem <= 0 {
+		return g.Width
+	}
+	if gid, ok := gf.glyphIndex(g); ok {
+		return float64(gf.tt.Advance(gid)) / gf.upem
+	}
+	return g.Width
+}
+
 func (gf *glyphFont) glyphIndex(g font.Glyph) (uint16, bool) {
 	tt := gf.tt
 	n := tt.NumGlyphs()

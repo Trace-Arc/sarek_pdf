@@ -30,6 +30,7 @@ type Editor struct {
 	d      *Document
 	pages  []*EditPage
 	remove func(Annotation) bool
+	attach []NewAttachment
 	fonts  *fontUse // during Save: the embedded fonts and their glyphs
 	images *imageUse
 }
@@ -319,6 +320,7 @@ func (e *Editor) Save(ctx context.Context, w io.Writer, opts ...SaveOption) erro
 			cat[k] = v
 		}
 	}
+	e.writeAttachments(c, cw, cat)
 	if enc != nil && version < "2.0" {
 		declareAES256(r, cat)
 	}

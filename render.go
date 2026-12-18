@@ -16,7 +16,8 @@ import (
 // RenderOptions control how a page is drawn into an image.
 type RenderOptions struct {
 	// Scale is the number of pixels per PDF point (1/72 inch): 1 draws at
-	// 72 dots per inch, 4 at 288. Zero means 1.
+	// 72 dots per inch, 4 at 288. Zero means 1. A page whose UserUnit
+	// makes its units larger than a point is drawn at its true size.
 	Scale float64
 	// MaxPixels, if positive, limits the longest side of the image: the
 	// scale is reduced to fit.
@@ -27,6 +28,9 @@ type RenderOptions struct {
 	MinLineWidth float64
 	// Annotations draws the page's annotations as readers show them.
 	Annotations bool
+	// Overprint chooses when overprinting is shown: by default in PDF/X
+	// documents, which are made for print and assume it, as readers do.
+	Overprint Overprint
 	// Fonts draw text in fonts a PDF does not embed. Without them such
 	// text is not drawn.
 	Fonts *FallbackFonts
@@ -45,7 +49,9 @@ type FallbackFonts struct {
 type PageImage struct {
 	// Width and Height are the image's size in pixels.
 	Width, Height int
-	// Scale is the number of pixels per point the page was drawn at.
+	// Scale is the number of pixels per unit of the page's coordinates
+	// (the coordinates text and drawings are reported in): per point, or
+	// per UserUnit points on a page that sets it.
 	Scale float64
 	// Omitted lists what the page has that could not be drawn, once
 	// each: images in a format not decoded, text in a font the file does
@@ -54,6 +60,19 @@ type PageImage struct {
 	Omitted []string
 	c       *raster.Canvas
 }
+
+// Overprint is when a rendering shows overprinting: colours that print
+// over others instead of knocking them out (ISO 32000-2 §8.6.7).
+type Overprint uint8
+
+const (
+	// OverprintAuto shows overprinting in PDF/X documents only.
+	OverprintAuto Overprint = iota
+	// OverprintOn always shows it.
+	OverprintOn
+	// OverprintOff never shows it.
+	OverprintOff
+)
 
 // RenderPage draws page n (1-based) into an image.
 func (d *Document) RenderPage(ctx context.Context, n int, opts RenderOptions) (*PageImage, error) {
@@ -72,12 +91,15 @@ func (d *Document) RenderPage(ctx context.Context, n int, opts RenderOptions) (*
 		return nil, fmt.Errorf("sarekpdf: invalid render scale %v", opts.Scale)
 	}
 	_, w, h := content.PageMatrix(pg.CropBox, pg.Rotate)
+	// Pixels per unit of the page's coordinates.
+	scale *= pg.UserUnit
 	if opts.MaxPixels > 0 {
 		if long := math.Max(w, h) * scale; long > float64(opts.MaxPixels) {
 			scale = float64(opts.MaxPixels) / math.Max(w, h)
 		}
 	}
-	ro := render.Options{Scale: scale, MinLineWidth: opts.MinLineWidth, Annotations: opts.Annotations}
+	ro := render.Options{Scale: scale, MinLineWidth: opts.MinLineWidth, Annotations: opts.Annotations,
+		Overprint: render.Overprint(opts.Overprint)}
 	if f := opts.Fonts; f != nil {
 		set := func(dst *[4]*sfnt.Font, src [4]*Font) {
 			for i, x := range src {

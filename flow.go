@@ -40,7 +40,9 @@ type Flow struct {
 	images []*Image  // by reference given to the tree
 	// tracked maps the tree's tracked elements to their nodes.
 	tracked map[typeset.NodeID]Node
-	err     error
+	// tags builds the structure tree while a tagged PDF is written.
+	tags *tagger
+	err  error
 }
 
 // Node is an element of a Flow.
@@ -50,6 +52,15 @@ type flowNode struct {
 	id   typeset.NodeID
 	kind nodeKind
 	text inherited
+	// What tagging needs (WithTags): the element's parent, role,
+	// alternative text and language, whether it holds blocks, whether it
+	// is an image or a header row.
+	parent    Node
+	role      Role
+	alt, lang string
+	blocks    bool
+	image     bool
+	header    bool
 }
 
 type nodeKind uint8
@@ -181,7 +192,52 @@ type Style struct {
 	// For tables: the space between cells, and between the cells and
 	// the table's border.
 	CellSpacing float64
+
+	// Role is what the element is in the document's structure, for a
+	// tagged PDF (WithTags).
+	Role Role
+	// Alt is the text that stands for an image, or for an element whose
+	// meaning its text does not give, in a tagged PDF.
+	Alt string
+	// Lang is the language of the element's text, as a BCP 47 tag such
+	// as "en-GB", in a tagged PDF; empty means the document's.
+	Lang string
 }
+
+// Role is the structure type of an element in a tagged PDF (ISO 32000-2
+// §14.8.4).
+type Role uint8
+
+const (
+	// RoleAuto tags an element by its kind: tables, rows and cells as
+	// such (cells of header rows as headers), images as figures, blocks
+	// as paragraphs or, when they hold blocks, divisions. Spans are not
+	// tagged of their own: their text belongs to their block.
+	RoleAuto Role = iota
+	RoleParagraph
+	RoleHeading1
+	RoleHeading2
+	RoleHeading3
+	RoleHeading4
+	RoleHeading5
+	RoleHeading6
+	RoleList     // a list: its items are RoleListItem
+	RoleListItem // holds a RoleLabel and a RoleListBody
+	RoleLabel    // a list item's bullet or number
+	RoleListBody // a list item's content
+	RoleQuote    // a block quotation
+	RoleCaption  // a table's or figure's caption
+	RoleNote     // a footnote or endnote
+	RoleCode     // computer code
+	RoleDivision // a group of blocks
+	RoleSpan     // an inline element tagged of its own
+	RoleArtifact // decoration, not part of the content: page furniture
+)
+
+var roleTypes = [...]string{RoleParagraph: "P", RoleHeading1: "H1", RoleHeading2: "H2", RoleHeading3: "H3",
+	RoleHeading4: "H4", RoleHeading5: "H5", RoleHeading6: "H6", RoleList: "L", RoleListItem: "LI",
+	RoleLabel: "Lbl", RoleListBody: "LBody", RoleQuote: "BlockQuote", RoleCaption: "Caption",
+	RoleNote: "Note", RoleCode: "Code", RoleDivision: "Div", RoleSpan: "Span"}
 
 // RGB returns a colour for Style.Color and Style.Background.
 func RGB(r, g, b uint8) *model.Color { return &model.Color{R: r, G: g, B: b} }
@@ -241,7 +297,7 @@ func (f *Flow) Root() Node { return 0 }
 // Block adds a block to parent (a block or a cell): a box that starts on
 // a new line and holds paragraphs, blocks and tables.
 func (f *Flow) Block(parent Node, s Style) Node {
-	return f.add(parent, s, kindBlock, typeset.Block)
+	return f.describe(f.add(parent, s, kindBlock, typeset.Block), parent, s)
 }
 
 // Span adds an inline element to parent, for styling part of a
@@ -252,22 +308,30 @@ func (f *Flow) Span(parent Node, s Style) Node {
 		f.err = errors.New("sarekpdf: margins, padding, borders, backgrounds and indents apply to blocks, not spans")
 		return -1
 	}
-	return f.add(parent, s, kindSpan, typeset.Inline)
+	return f.describe(f.add(parent, s, kindSpan, typeset.Inline), parent, s)
 }
 
 // Row adds a row to table.
-func (f *Flow) Row(table Node, s Style) Node { return f.add(table, s, kindRow, typeset.TableRow) }
+func (f *Flow) Row(table Node, s Style) Node {
+	return f.describe(f.add(table, s, kindRow, typeset.TableRow), table, s)
+}
 
 // HeaderRow adds a header row to table: it is repeated at the top of
 // every page the table continues on. Header rows come before the other
 // rows.
 func (f *Flow) HeaderRow(table Node, s Style) Node {
-	return f.add(table, s, kindRow, typeset.TableHeader)
+	n := f.describe(f.add(table, s, kindRow, typeset.TableHeader), table, s)
+	if n >= 0 {
+		f.nodes[n].header = true
+	}
+	return n
 }
 
 // Cell adds a cell to row. A cell holds paragraphs, blocks and tables,
 // like a block.
-func (f *Flow) Cell(row Node, s Style) Node { return f.add(row, s, kindCell, typeset.TableCell) }
+func (f *Flow) Cell(row Node, s Style) Node {
+	return f.describe(f.add(row, s, kindCell, typeset.TableCell), row, s)
+}
 
 // Table adds a table to parent (a block or a cell), with one column per
 // width. A table is as wide as its parent. Columns sized in points or
@@ -292,7 +356,7 @@ func (f *Flow) Table(parent Node, s Style, columns ...ColumnWidth) Node {
 		}
 		cols[i] = typeset.Column{Width: float32(c.v), Percent: c.percent}
 	}
-	return f.node(f.t.Table(p.id, ts, cols), kindTable, in)
+	return f.describe(f.node(f.t.Table(p.id, ts, cols), kindTable, in), parent, s)
 }
 
 // Image adds an image to parent (a block or a cell), as a block of its
@@ -326,7 +390,11 @@ func (f *Flow) Image(parent Node, img *Image, s Style, width, height float64) No
 		return -1
 	}
 	f.images = append(f.images, img)
-	return f.node(f.t.Image(p.id, ts, float32(width), float32(height), len(f.images)-1), kindBlock, in)
+	n := f.describe(f.node(f.t.Image(p.id, ts, float32(width), float32(height), len(f.images)-1), kindBlock, in), parent, s)
+	if n >= 0 {
+		f.nodes[n].image = true
+	}
+	return n
 }
 
 // Track asks for the place of element n: PageLayout.Located is called
@@ -401,6 +469,24 @@ func (f *Flow) node(id typeset.NodeID, kind nodeKind, in inherited) Node {
 	}
 	f.nodes = append(f.nodes, flowNode{id: id, kind: kind, text: in})
 	return Node(len(f.nodes) - 1)
+}
+
+// describe records what tagging needs of element n, added to parent
+// with style s.
+func (f *Flow) describe(n, parent Node, s Style) Node {
+	if n < 0 || int(n) >= len(f.nodes) {
+		return n
+	}
+	if s.Role > RoleArtifact {
+		f.err = fmt.Errorf("sarekpdf: invalid role %d", s.Role)
+		return -1
+	}
+	fn := &f.nodes[n]
+	fn.parent, fn.role, fn.alt, fn.lang = parent, s.Role, s.Alt, s.Lang
+	if fn.kind != kindSpan {
+		f.nodes[parent].blocks = true
+	}
+	return n
 }
 
 func (f *Flow) checkTree() bool {
@@ -620,12 +706,21 @@ func (f *Flow) layout(ctx context.Context, pl PageLayout, first int, prefix []by
 	err = typeset.Layout(ctx, f.t, spec, func(p *typeset.Page) error {
 		c.reset()
 		c.ops = append(c.ops, prefix...)
+		if f.tags != nil {
+			f.tags.startPage()
+		}
 		f.paint(p, c)
 		if pl.Decorate != nil {
+			if f.tags != nil {
+				f.tags.artifact(c) // page furniture
+			}
 			c.Save()
 			pl.Decorate(p.Number, c)
 			for c.depth > 0 && c.err == nil {
 				c.Restore()
+			}
+			if f.tags != nil {
+				f.tags.end(c)
 			}
 		}
 		if c.err != nil {
@@ -649,6 +744,10 @@ func (f *Flow) layout(ctx context.Context, pl PageLayout, first int, prefix []by
 
 // paint draws a laid-out page: boxes first, then images, then text.
 func (f *Flow) paint(p *typeset.Page, c *Canvas) {
+	tg := f.tags
+	if tg != nil && len(p.Rects) > 0 {
+		tg.artifact(c) // backgrounds and borders
+	}
 	for i := range p.Rects {
 		r := &p.Rects[i]
 		st := f.t.Style(r.Style)
@@ -675,6 +774,9 @@ func (f *Flow) paint(p *typeset.Page, c *Canvas) {
 		}
 	}
 	for _, im := range p.Images {
+		if tg != nil {
+			tg.mark(c, tg.byID[im.Node], im.Node)
+		}
 		c.DrawImage(f.images[im.Ref], float64(im.X), float64(im.Y), float64(im.W), float64(im.H))
 	}
 	face, size, col, dir := typeset.FaceID(0), float32(-1), uint32(1<<24), TextDirection(255)
@@ -701,7 +803,13 @@ func (f *Flow) paint(p *typeset.Page, c *Canvas) {
 		if len(bytes.TrimSpace(text)) == 0 {
 			continue // spaces alone draw nothing
 		}
+		if tg != nil {
+			tg.mark(c, tg.owner(fr.Node), fr.Node)
+		}
 		c.fillText(float64(fr.X), float64(fr.Y), string(text), float64(fr.WordSpacing))
+	}
+	if tg != nil {
+		tg.end(c)
 	}
 }
 
@@ -730,6 +838,11 @@ func WriteFlow(ctx context.Context, w io.Writer, f *Flow, pl PageLayout, opts ..
 	catalog, root := c.alloc(), c.alloc()
 	used, images := &fontUse{}, &imageUse{}
 	var kids pdf.Array
+	var parents []pdf.Ref // the structure parent tree's entries, by page
+	if cfg.tags != nil {
+		f.tags = newTagger(f, c.alloc)
+		defer func() { f.tags = nil }()
+	}
 	// The canvas draws in display space (y down); each page's content
 	// stream starts by flipping it to PDF space.
 	flip := append([]byte("1 0 0 -1 0 "), appendNum(nil, pl.Height)...)
@@ -772,8 +885,19 @@ func WriteFlow(ctx context.Context, w io.Writer, f *Flow, pl PageLayout, opts ..
 		}
 		cref, pref := c.alloc(), c.alloc()
 		cw.Write(cref, compressed(pdf.Dict{}, content))
-		cw.Write(pref, pdf.Dict{"Type": pdf.Name("Page"), "Parent": root,
-			"MediaBox": boxArray([4]float64{0, 0, pl.Width, pl.Height}), "Resources": res, "Contents": cref})
+		pd := pdf.Dict{"Type": pdf.Name("Page"), "Parent": root,
+			"MediaBox": boxArray([4]float64{0, 0, pl.Width, pl.Height}), "Resources": res, "Contents": cref}
+		if tg := f.tags; tg != nil {
+			// The page's entry in the parent tree: the element of each of
+			// its marked-content identifiers (ISO 32000-2 §14.7.5.4).
+			tg.pages = append(tg.pages, pref)
+			pd["StructParents"] = pdf.Integer(len(parents))
+			pd["Tabs"] = pdf.Name("S")
+			ar := c.alloc()
+			cw.Write(ar, tg.parentArray())
+			parents = append(parents, ar)
+		}
+		cw.Write(pref, pd)
 		kids = append(kids, pref)
 		return nil
 	})
@@ -788,8 +912,22 @@ func WriteFlow(ctx context.Context, w io.Writer, f *Flow, pl PageLayout, opts ..
 	if enc != nil { // the extension level that introduced AES-256 (ISO 32000-2 §7.12)
 		cat["Extensions"] = pdf.Dict{"ADBE": pdf.Dict{"BaseVersion": pdf.Name("1.7"), "ExtensionLevel": pdf.Integer(8)}}
 	}
+	trailer := pdf.Dict{"Root": catalog}
+	if t := cfg.tags; t != nil {
+		cat["StructTreeRoot"] = f.tags.write(cw, parents)
+		cat["MarkInfo"] = pdf.Dict{"Marked": pdf.Boolean(true)}
+		if t.Lang != "" {
+			cat["Lang"] = pdf.TextStringObject(t.Lang)
+		}
+		if t.Title != "" {
+			cat["ViewerPreferences"] = pdf.Dict{"DisplayDocTitle": pdf.Boolean(true)}
+			info := c.alloc()
+			cw.Write(info, pdf.Dict{"Title": pdf.TextStringObject(t.Title)})
+			trailer["Info"] = info
+		}
+	}
 	cw.Write(catalog, cat)
-	if err := cw.Finish(pdf.Dict{"Root": catalog}); err != nil {
+	if err := cw.Finish(trailer); err != nil {
 		return 0, err
 	}
 	return len(kids), nil

@@ -369,3 +369,23 @@ func ParseCIDToUnicode(data []byte) map[uint32]rune {
 	}
 	return out
 }
+
+// each calls fn for every code the CMap gives Unicode text, with its
+// length in bytes: single mappings, then ranges, lowest code first.
+func (c *CMap) each(fn func(code uint32, n int, text string)) {
+	keys := make([]uint32, 0, len(c.single))
+	for k := range c.single {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	for _, k := range keys {
+		fn(k&(1<<28-1), int(k>>28), c.single[k])
+	}
+	for _, r := range c.ranges {
+		for code := r.lo; code <= r.hi && code-r.lo <= 0xFFFF; code++ {
+			if t, ok := c.Lookup(code, r.n); ok {
+				fn(code, r.n, t)
+			}
+		}
+	}
+}

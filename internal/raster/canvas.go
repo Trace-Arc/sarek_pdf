@@ -69,6 +69,10 @@ type Paint struct {
 	Shader func(x, y int) (r, g, b, a uint8)
 	// Blend is how the colour combines with what is beneath it.
 	Blend BlendMode
+	// Over, if set, gives the colour painted over each backdrop pixel b
+	// (RGB) in place of R, G, B: for overprinting, which leaves some of
+	// the backdrop's colourants as they were.
+	Over func(b []byte) (r, g, bl uint32)
 }
 
 // Fill paints path with paint, within clip, using r for coverage.
@@ -102,7 +106,7 @@ func (c *Canvas) span(y, x0, x1 int, cov, alpha uint32, m *Mask, paint *Paint) {
 		mrow = m.A[(y-m.R.Y0)*mw : (y-m.R.Y0+1)*mw]
 	}
 	base := cov * alpha // 0..65280
-	if paint.Shader == nil && mrow == nil && (paint.Blend == Normal || c.Shape) {
+	if paint.Shader == nil && paint.Over == nil && mrow == nil && (paint.Blend == Normal || c.Shape) {
 		r, g, b := uint32(paint.R), uint32(paint.G), uint32(paint.B)
 		if c.Shape {
 			r, g, b = 255, 255, 255
@@ -136,6 +140,9 @@ func (c *Canvas) span(y, x0, x1 int, cov, alpha uint32, m *Mask, paint *Paint) {
 			continue
 		}
 		p := row[3*x : 3*x+3 : 3*x+3]
+		if paint.Over != nil {
+			r, g, b = paint.Over(p)
+		}
 		switch {
 		case c.Shape:
 			r, g, b = 255, 255, 255

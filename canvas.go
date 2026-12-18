@@ -46,6 +46,9 @@ type Canvas struct {
 	arena     runArena         // storage for shaping, reused by every FillText
 	// imageNames is the resource name of each image drawn.
 	imageNames map[*Image]string
+	// marked is set while a marked-content sequence of a tagged page
+	// is open.
+	marked bool
 }
 
 type fontState struct {
