@@ -4,10 +4,12 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Trace-Arc/sarek_pdf/internal/cff"
 	"github.com/Trace-Arc/sarek_pdf/internal/font"
 	"github.com/Trace-Arc/sarek_pdf/internal/pdf"
 	"github.com/Trace-Arc/sarek_pdf/internal/raster"
 	"github.com/Trace-Arc/sarek_pdf/internal/sfnt"
+	"github.com/Trace-Arc/sarek_pdf/internal/type1"
 )
 
 // textOp handles the text operators (ISO 32000-2 §9.3, §9.4).
@@ -107,12 +109,15 @@ func (rd *renderer) show(s []byte, res pdf.Dict) {
 	gf := rd.glyphFont(f)
 	mode := gs.mode
 	draw := rd.hidden == 0 && mode != 3 && mode != 7
+	if draw && gf.tt == nil && gf.cff == nil && gf.t1 == nil && gf.type3 == nil {
+		rd.omit("text in font " + f.Name + ", which the file does not embed, with no fallback font")
+	}
 	f.Decode(s, func(g font.Glyph) {
 		// The glyph's space: size and horizontal scaling, the rise, the
 		// text matrix, the CTM.
 		trm := raster.Matrix{gs.size * gs.hscale, 0, 0, gs.size, 0, gs.rise}.Mul(rd.tm)
 		if draw || mode >= 4 {
-			rd.drawGlyph(gf, g, trm, res, mode)
+			rd.drawGlyph(f, gf, g, trm, res, mode)
 		}
 		tx := g.Width*gs.size + gs.charSp
 		if g.Space {
@@ -123,7 +128,7 @@ func (rd *renderer) show(s []byte, res pdf.Dict) {
 }
 
 // drawGlyph draws one glyph in text space trm.
-func (rd *renderer) drawGlyph(gf *glyphFont, g font.Glyph, trm raster.Matrix, res pdf.Dict, mode int) {
+func (rd *renderer) drawGlyph(f *font.Font, gf *glyphFont, g font.Glyph, trm raster.Matrix, res pdf.Dict, mode int) {
 	gs := &rd.gs
 	if gf.type3 != nil {
 		if mode != 3 && rd.hidden == 0 {
@@ -132,6 +137,9 @@ func (rd *renderer) drawGlyph(gf *glyphFont, g font.Glyph, trm raster.Matrix, re
 		return
 	}
 	p := gf.outline(g)
+	if p == nil && gf.fallback && gf.tt != nil && rd.hidden == 0 && mode != 3 && strings.TrimSpace(g.Text) != "" {
+		rd.omit("characters the fallback fonts do not have, in font " + f.Name)
+	}
 	if p == nil || p.Empty() {
 		return
 	}
@@ -157,10 +165,17 @@ func (rd *renderer) drawGlyph(gf *glyphFont, g font.Glyph, trm raster.Matrix, re
 
 // ---- fonts ----
 
-// glyphFont draws the glyphs of a PDF font: from its embedded TrueType
-// program, as Type 3 content streams, or with a fallback font.
+// glyphFont draws the glyphs of a PDF font: from its embedded TrueType,
+// CFF or Type 1 program, as Type 3 content streams, or with a fallback
+// font.
 type glyphFont struct {
-	tt       *sfnt.Font // an embedded TrueType program, or a fallback
+	tt *sfnt.Font // an embedded TrueType program (or the cmaps of an
+	// OpenType one with CFF outlines), or a fallback
+	cff *cff.Font
+	t1  *type1.Font
+	// The glyph names a simple font's codes select, for CFF and Type 1
+	// programs; "" where the program has none.
+	names    [256]string
 	fallback bool
 	symbolic bool
 	cid      bool
@@ -233,6 +248,11 @@ func (rd *renderer) loadGlyphFont(f *font.Font) *glyphFont {
 	}
 	desc := r.Dict(fd["FontDescriptor"])
 	gf.symbolic = r.Int(desc["Flags"], 0)&4 != 0
+	if gf.cid && !f.KnownCIDs() {
+		// The glyphs its codes select are not known: drawn by their text
+		// with a fallback font instead of with wrong glyphs.
+		return rd.fallbackFont(gf, f, desc)
+	}
 	if s := r.Stream(desc["FontFile2"]); s != nil {
 		if res, err := r.DecodeStream(s); err == nil || len(res.Data) > 0 {
 			if tt, err := sfnt.ParseOutlines(res.Data, 0); err == nil {
@@ -241,16 +261,124 @@ func (rd *renderer) loadGlyphFont(f *font.Font) *glyphFont {
 			}
 		}
 	}
-	// FontFile3 with OpenType TrueType outlines.
-	if s := r.Stream(desc["FontFile3"]); s != nil && r.Name(s.Dict["Subtype"]) == "OpenType" {
+	if s := r.Stream(desc["FontFile3"]); s != nil {
 		if res, err := r.DecodeStream(s); err == nil || len(res.Data) > 0 {
-			if tt, err := sfnt.ParseOutlines(res.Data, 0); err == nil {
-				gf.tt, gf.upem = tt, float64(tt.UnitsPerEm())
+			data := res.Data
+			if r.Name(s.Dict["Subtype"]) == "OpenType" || len(data) >= 4 && (string(data[:4]) == "OTTO" || string(data[:4]) == "\x00\x01\x00\x00") {
+				tt, err := sfnt.ParseOutlines(data, 0)
+				if err == nil && tt.CFF() == nil {
+					gf.tt, gf.upem = tt, float64(tt.UnitsPerEm())
+					return gf
+				}
+				if err == nil {
+					data = tt.CFF()
+				}
+				if c, err := cff.Parse(data); err == nil {
+					gf.tt, gf.cff = tt, c
+					rd.simpleNames(gf, d, func(code byte) string {
+						g, _ := c.Encoding(code)
+						return c.GlyphName(g)
+					}, c.GlyphByName)
+					return gf
+				}
+			} else if c, err := cff.Parse(data); err == nil {
+				gf.cff = c
+				rd.simpleNames(gf, d, func(code byte) string {
+					g, _ := c.Encoding(code)
+					return c.GlyphName(g)
+				}, c.GlyphByName)
+				return gf
+			}
+		}
+	}
+	if s := r.Stream(desc["FontFile"]); s != nil {
+		if res, err := r.DecodeStream(s); err == nil || len(res.Data) > 0 {
+			if t1, err := type1.Parse(res.Data); err == nil {
+				gf.t1 = t1
+				rd.simpleNames(gf, d, t1.EncodingName, func(n string) (uint16, bool) { return 0, t1.HasGlyph(n) })
 				return gf
 			}
 		}
 	}
 	return rd.fallbackFont(gf, f, desc)
+}
+
+// simpleNames resolves the glyph name each code of a simple font selects
+// (ISO 32000-2 §9.6.5.2): the Differences of its encoding, then its base
+// encoding, which by default is the font program's own; has tells which
+// names the program has.
+func (rd *renderer) simpleNames(gf *glyphFont, d pdf.Dict, builtin func(byte) string, has func(string) (uint16, bool)) {
+	if gf.cid {
+		return
+	}
+	r := rd.r
+	var base *font.Encoding
+	var diffs [256]string
+	named := func(n pdf.Name) *font.Encoding {
+		switch n {
+		case "WinAnsiEncoding":
+			return &font.WinAnsiEncoding
+		case "MacRomanEncoding":
+			return &font.MacRomanEncoding
+		case "StandardEncoding":
+			return &font.StandardEncoding
+		}
+		return nil
+	}
+	switch e := r.Resolve(d["Encoding"]).(type) {
+	case pdf.Name:
+		base = named(e)
+	case pdf.Dict:
+		base = named(r.Name(e["BaseEncoding"]))
+		code := 0
+		for _, o := range r.Array(e["Differences"]) {
+			switch v := r.Resolve(o).(type) {
+			case pdf.Name:
+				if code >= 0 && code < 256 {
+					diffs[code] = string(v)
+				}
+				code++
+			default:
+				if n, ok := pdf.Num(v); ok {
+					code = int(n)
+				}
+			}
+		}
+	}
+	try := func(c int, name string) bool {
+		if name == "" {
+			return false
+		}
+		if _, ok := has(name); ok {
+			gf.names[c] = name
+			return true
+		}
+		return false
+	}
+	for c := 0; c < 256; c++ {
+		if try(c, diffs[c]) {
+			continue
+		}
+		if (base == nil || gf.symbolic) && try(c, builtin(byte(c))) {
+			continue
+		}
+		enc := base
+		if enc == nil {
+			enc = &font.StandardEncoding
+		}
+		found := false
+		if rn := enc[c]; rn != 0 {
+			for _, n := range font.GlyphNames(rn) {
+				if try(c, n) {
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			try(c, builtin(byte(c)))
+		}
+	}
 }
 
 // fallbackFont draws f with one of the fallback fonts, chosen by its
@@ -293,6 +421,9 @@ func (rd *renderer) fallbackFont(gf *glyphFont, f *font.Font, desc pdf.Dict) *gl
 // outline returns glyph g's outline in text space (one unit is the font
 // size), or nil.
 func (gf *glyphFont) outline(g font.Glyph) *raster.Path {
+	if gf.t1 != nil || gf.cff != nil {
+		return gf.programOutline(g)
+	}
 	if gf.tt == nil {
 		return nil
 	}
@@ -324,6 +455,100 @@ func (gf *glyphFont) outline(g font.Glyph) *raster.Path {
 		gf.cache[key] = p
 	}
 	return p
+}
+
+// programOutline returns the outline of glyph g from a CFF or Type 1
+// program, in text space.
+func (gf *glyphFont) programOutline(g font.Glyph) *raster.Path {
+	if p, ok := gf.cache[g.CID]; ok {
+		return p
+	}
+	p := &raster.Path{}
+	sink := pathSink{p: p, s: 1}
+	var m [6]float64
+	var err error
+	switch {
+	case gf.t1 != nil:
+		name := gf.names[g.Code&0xFF]
+		if name == "" {
+			name = gf.nameFromText(g, func(n string) bool { return gf.t1.HasGlyph(n) })
+		}
+		if name == "" {
+			name = ".notdef" // what a code without a glyph draws (§9.6.6.4)
+		}
+		m, err = gf.t1.Matrix(), gf.t1.Outline(name, &sink)
+	default:
+		gid, ok := gf.cffGlyph(g)
+		if !ok {
+			gid = 0 // .notdef
+		}
+		m, err = gf.cff.Matrix(gid), gf.cff.Outline(gid, &sink)
+	}
+	if err != nil && p != nil && p.Empty() {
+		p = nil
+	}
+	if p != nil {
+		p.Transform(raster.Matrix(m))
+	}
+	if len(gf.cache) < 1<<14 {
+		gf.cache[g.CID] = p
+	}
+	return p
+}
+
+// cffGlyph finds the glyph of a CFF program for a code or CID.
+func (gf *glyphFont) cffGlyph(g font.Glyph) (uint16, bool) {
+	c := gf.cff
+	if gf.cid {
+		if c.CIDKeyed() {
+			return c.GlyphByCID(g.CID)
+		}
+		if gf.cidToGID != nil {
+			cid := g.CID
+			if 2*int(cid)+1 >= len(gf.cidToGID) {
+				return 0, false
+			}
+			gid := uint16(gf.cidToGID[2*cid])<<8 | uint16(gf.cidToGID[2*cid+1])
+			return gid, int(gid) < c.NumGlyphs()
+		}
+		return uint16(g.CID), int(g.CID) < c.NumGlyphs()
+	}
+	if name := gf.names[g.Code&0xFF]; name != "" {
+		return c.GlyphByName(name)
+	}
+	if gf.tt != nil {
+		// An OpenType font: its cmaps.
+		if gid, ok := gf.glyphIndex(g); ok {
+			return gid, true
+		}
+	}
+	if name := gf.nameFromText(g, func(n string) bool { _, ok := c.GlyphByName(n); return ok }); name != "" {
+		return c.GlyphByName(name)
+	}
+	if c.CIDKeyed() || c.GlyphName(1) == "" {
+		// No names to go by: the built-in encoding, or the code as the
+		// glyph index.
+		if gid, ok := c.Encoding(byte(g.Code)); ok {
+			return gid, true
+		}
+		return uint16(g.Code), g.Code > 0 && int(g.Code) < c.NumGlyphs()
+	}
+	return c.Encoding(byte(g.Code))
+}
+
+// nameFromText finds a glyph by the names of the character the code
+// stands for.
+func (gf *glyphFont) nameFromText(g font.Glyph, has func(string) bool) string {
+	r, _ := utf8.DecodeRuneInString(g.Text)
+	if r == utf8.RuneError || r == 0 {
+		return ""
+	}
+	for _, n := range font.GlyphNames(r) {
+		if has(n) {
+			return n
+		}
+	}
+	return ""
 }
 
 // glyphIndex finds the glyph for a code (§9.6.5.4, §9.7.4.2).
@@ -400,6 +625,12 @@ func (k *pathSink) QuadTo(cx, cy, x, y float64) {
 	a, b := k.xy(cx, cy)
 	c, d := k.xy(x, y)
 	k.p.QuadTo(a, b, c, d)
+}
+func (k *pathSink) CubeTo(x1, y1, x2, y2, x, y float64) {
+	a, b := k.xy(x1, y1)
+	c, d := k.xy(x2, y2)
+	e, f := k.xy(x, y)
+	k.p.CubeTo(a, b, c, d, e, f)
 }
 func (k *pathSink) Close() { k.p.Close() }
 

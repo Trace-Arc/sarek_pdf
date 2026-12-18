@@ -61,12 +61,14 @@ func (rd *renderer) drawImage(s *pdf.Stream, res pdf.Dict) {
 	if b, ok := r.Resolve(d["ImageMask"]).(pdf.Boolean); ok && bool(b) {
 		src := rd.stencil(s, w, h)
 		if src == nil {
+			rd.omit(rd.undecodable(s))
 			return
 		}
 		px.alpha, stencil = resample(src, nw, nh), true
 	} else {
 		src := rd.decodeImage(s, res, w, h)
 		if src == nil {
+			rd.omit(rd.undecodable(s))
 			return
 		}
 		px.rgb = resample(src, nw, nh)
@@ -104,7 +106,20 @@ func (rd *renderer) drawImage(s *pdf.Stream, res pdf.Dict) {
 		}
 		return px.rgb[3*i], px.rgb[3*i+1], px.rgb[3*i+2], a
 	}
-	rd.canvas.Fill(&rd.rast, &unit, raster.NonZero, rd.gs.clip, raster.Paint{Alpha: rd.gs.fillAlpha, Shader: shader})
+	rd.fill(&unit, raster.NonZero, rd.gs.clip, raster.Paint{Alpha: rd.gs.fillAlpha, Shader: shader})
+}
+
+// undecodable describes an image that could not be read, by its last
+// filter.
+func (rd *renderer) undecodable(s *pdf.Stream) string {
+	f := rd.r.Resolve(s.Dict["Filter"])
+	if a, ok := f.(pdf.Array); ok && len(a) > 0 {
+		f = rd.r.Resolve(a[len(a)-1])
+	}
+	if n, ok := f.(pdf.Name); ok {
+		return "an image that could not be decoded (" + string(n) + ")"
+	}
+	return "an image that could not be decoded"
 }
 
 // resample reads src into a w x h buffer: each pixel the mean of the

@@ -17,7 +17,8 @@ type OutlineSink interface {
 // embedded in PDF files are: often a subset without the tables a font
 // installed for text needs (cmap, hhea, hmtx, name). Only head, maxp,
 // loca and glyf are required; the cmap subtables are kept when present,
-// for CmapLookup.
+// for CmapLookup. An OpenType font with PostScript outlines needs head,
+// maxp and CFF instead; its outlines are read from CFF.
 func ParseOutlines(data []byte, index int) (*Font, error) {
 	off := 0
 	if len(data) >= 12 && string(data[:4]) == "ttcf" {
@@ -33,7 +34,6 @@ func ParseOutlines(data []byte, index int) (*Font, error) {
 	switch v := be.Uint32(data[off:]); v {
 	case 0x00010000, 0x74727565:
 	case 0x4F54544F:
-		return nil, fmt.Errorf("%w: CFF outlines", ErrUnsupported)
 	default:
 		return nil, fmt.Errorf("sfnt: not a TrueType font (version %#x)", v)
 	}
@@ -52,7 +52,7 @@ func ParseOutlines(data []byte, index int) (*Font, error) {
 		f.tables[string(data[rec:rec+4])] = data[to:min(to+tl, uint64(len(data)))]
 	}
 	head, maxp := f.tables["head"], f.tables["maxp"]
-	if len(head) < 54 || len(maxp) < 6 || f.tables["glyf"] == nil || f.tables["loca"] == nil {
+	if len(head) < 54 || len(maxp) < 6 || (f.tables["CFF "] == nil && (f.tables["glyf"] == nil || f.tables["loca"] == nil)) {
 		return nil, errors.New("sfnt: missing head, maxp, loca or glyf table")
 	}
 	f.unitsPerEm = int(be.Uint16(head[18:]))
@@ -72,6 +72,10 @@ func ParseOutlines(data []byte, index int) (*Font, error) {
 	}
 	return f, nil
 }
+
+// CFF returns the font's CFF table: its outlines when it has PostScript
+// outlines, or nil.
+func (f *Font) CFF() []byte { return f.tables["CFF "] }
 
 // UnitsPerEm and the cmap subtables of an outline font are read by
 // ParseOutlines; CmapLookup maps a character code to a glyph through the

@@ -15,6 +15,10 @@ import (
 type Canvas struct {
 	W, H int
 	Pix  []byte
+	// Shape, when set, paints everything white whatever its colour: on a
+	// black canvas, what is painted then records only where and how
+	// opaquely (an alpha soft mask).
+	Shape bool
 }
 
 // NewCanvas returns a w x h canvas filled with the colour bg.
@@ -57,6 +61,8 @@ type Paint struct {
 	// Shader, if set, colours each pixel (x, y) instead, with its own
 	// opacity a (0..255), which Alpha scales.
 	Shader func(x, y int) (r, g, b, a uint8)
+	// Blend is how the colour combines with what is beneath it.
+	Blend BlendMode
 }
 
 // Fill paints path with paint, within clip, using r for coverage.
@@ -85,8 +91,11 @@ func (c *Canvas) span(y, x0, x1 int, cov, alpha uint32, m *Mask, paint *Paint) {
 		mrow = m.A[(y-m.R.Y0)*mw : (y-m.R.Y0+1)*mw]
 	}
 	base := cov * alpha // 0..65280
-	if paint.Shader == nil && mrow == nil {
+	if paint.Shader == nil && mrow == nil && (paint.Blend == Normal || c.Shape) {
 		r, g, b := uint32(paint.R), uint32(paint.G), uint32(paint.B)
+		if c.Shape {
+			r, g, b = 255, 255, 255
+		}
 		if base >= 65280 {
 			for x := x0; x < x1; x++ {
 				row[3*x], row[3*x+1], row[3*x+2] = byte(r), byte(g), byte(b)
@@ -116,6 +125,12 @@ func (c *Canvas) span(y, x0, x1 int, cov, alpha uint32, m *Mask, paint *Paint) {
 			continue
 		}
 		p := row[3*x : 3*x+3 : 3*x+3]
+		switch {
+		case c.Shape:
+			r, g, b = 255, 255, 255
+		case paint.Blend != Normal:
+			r, g, b = blendRGB(paint.Blend, p, r, g, b)
+		}
 		p[0] = blend(p[0], r, a)
 		p[1] = blend(p[1], g, a)
 		p[2] = blend(p[2], b, a)
@@ -337,4 +352,31 @@ func (c *chunkWriter) flush() error {
 	err := chunk(c.w, c.typ, c.buf)
 	c.buf = c.buf[:0]
 	return err
+}
+
+// WithMask narrows clip by the soft mask m: inside both, at the product
+// of their coverages.
+func WithMask(clip Clip, m *Mask) Clip {
+	rect := clip.Rect.Intersect(m.R)
+	if clip.Mask != nil {
+		rect = rect.Intersect(clip.Mask.R)
+	}
+	if rect.Empty() {
+		return Clip{Rect: Rect{}}
+	}
+	w := rect.X1 - rect.X0
+	out := &Mask{R: rect, A: make([]byte, w*(rect.Y1-rect.Y0))}
+	mw := m.R.X1 - m.R.X0
+	for y := rect.Y0; y < rect.Y1; y++ {
+		row := out.A[(y-rect.Y0)*w : (y-rect.Y0+1)*w]
+		copy(row, m.A[(y-m.R.Y0)*mw+rect.X0-m.R.X0:])
+		if old := clip.Mask; old != nil {
+			ow := old.R.X1 - old.R.X0
+			orow := old.A[(y-old.R.Y0)*ow+rect.X0-old.R.X0:]
+			for i := range row {
+				row[i] = byte(uint32(row[i]) * uint32(orow[i]) / 255)
+			}
+		}
+	}
+	return Clip{Rect: rect, Mask: out}
 }

@@ -31,6 +31,9 @@ type CMap struct {
 	Name     string
 	Vertical bool
 	identity bool
+	// guessed marks a predefined CMap whose mappings are not known: its
+	// CIDs are the codes themselves, which select the wrong glyphs.
+	guessed bool
 }
 
 // IdentityCMap is the predefined Identity-H/-V CMap (2-byte codes, CID=code).

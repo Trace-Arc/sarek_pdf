@@ -72,7 +72,7 @@ func (rd *renderer) paintShading(o pdf.Object, res pdf.Dict, m raster.Matrix, cl
 	if background {
 		if bg := r.Numbers(d["Background"]); len(bg) >= cs.n {
 			cr, cg, cb := cs.rgb(bg)
-			rd.canvas.Fill(&rd.rast, rectPath(area), raster.NonZero, clip, raster.Paint{R: cr, G: cg, B: cb, Alpha: alpha})
+			rd.fill(rectPath(area), raster.NonZero, clip, raster.Paint{R: cr, G: cg, B: cb, Alpha: alpha})
 		}
 	}
 	fn := rd.functionOf(d["Function"], 0)
@@ -111,7 +111,7 @@ func (rd *renderer) paintShading(o pdf.Object, res pdf.Dict, m raster.Matrix, cl
 			cr, cg, cb := color(in)
 			return cr, cg, cb, 255
 		}
-		rd.canvas.Fill(&rd.rast, rectPath(area), raster.NonZero, clip, raster.Paint{Alpha: alpha, Shader: shader})
+		rd.fill(rectPath(area), raster.NonZero, clip, raster.Paint{Alpha: alpha, Shader: shader})
 	case 2, 3:
 		coords := r.Numbers(d["Coords"])
 		if (typ == 2 && len(coords) != 4) || (typ == 3 && len(coords) != 6) {
@@ -149,7 +149,7 @@ func (rd *renderer) paintShading(o pdf.Object, res pdf.Dict, m raster.Matrix, cl
 			c := lut[int(clamp01(s)*steps+0.5)]
 			return c[0], c[1], c[2], 255
 		}
-		rd.canvas.Fill(&rd.rast, rectPath(area), raster.NonZero, clip, raster.Paint{Alpha: alpha, Shader: shader})
+		rd.fill(rectPath(area), raster.NonZero, clip, raster.Paint{Alpha: alpha, Shader: shader})
 	case 4, 5, 6, 7:
 		tris := meshTriangles(r, d, data, typ, cs.n, fn != nil)
 		for _, t := range tris {
@@ -257,7 +257,7 @@ func (rd *renderer) gouraud(t [3]vertex, m raster.Matrix, clip raster.Clip, alph
 		cr, cg, cb := color(buf)
 		return cr, cg, cb, 255
 	}
-	rd.canvas.Fill(&rd.rast, &p, raster.NonZero, clip, raster.Paint{Alpha: alpha, Shader: shader})
+	rd.fill(&p, raster.NonZero, clip, raster.Paint{Alpha: alpha, Shader: shader})
 }
 
 // bitReader reads the packed fields of a mesh stream.
@@ -605,6 +605,7 @@ func (rd *renderer) tile(s *pdf.Stream, ref pdf.Ref, m raster.Matrix, clip raste
 			tm := raster.Matrix{1, 0, 0, 1, float64(i) * axs, float64(j) * ays}.Mul(m)
 			rd.gs = newGState(tm, rd.canvas.Bounds())
 			rd.gs.fillAlpha, rd.gs.strokeAlp = alpha, alpha
+			rd.gs.blend, rd.gs.smask = savedGS.blend, savedGS.smask
 			var bp raster.Path
 			bp.MoveTo(bx0, by0)
 			bp.LineTo(bx1, by0)
@@ -643,5 +644,5 @@ func (rd *renderer) tileTint(d pdf.Dict, clip raster.Clip, comps []float64, cs *
 		cr, cg, cb = cs.base.rgb(comps)
 	}
 	rc := clip.Rect
-	rd.canvas.Fill(&rd.rast, rectPath(rc), raster.NonZero, clip, raster.Paint{R: cr, G: cg, B: cb, Alpha: alpha * 0.5})
+	rd.fill(rectPath(rc), raster.NonZero, clip, raster.Paint{R: cr, G: cg, B: cb, Alpha: alpha * 0.5})
 }

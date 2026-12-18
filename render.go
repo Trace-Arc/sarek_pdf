@@ -47,7 +47,12 @@ type PageImage struct {
 	Width, Height int
 	// Scale is the number of pixels per point the page was drawn at.
 	Scale float64
-	c     *raster.Canvas
+	// Omitted lists what the page has that could not be drawn, once
+	// each: images in a format not decoded, text in a font the file does
+	// not embed when no fallback font was given or the fallback fonts lack
+	// its characters.
+	Omitted []string
+	c       *raster.Canvas
 }
 
 // RenderPage draws page n (1-based) into an image.
@@ -85,11 +90,11 @@ func (d *Document) RenderPage(ctx context.Context, n int, opts RenderOptions) (*
 		set(&ro.Fallback.Serif, f.Serif)
 		set(&ro.Fallback.Mono, f.Mono)
 	}
-	c, err := render.Page(ctx, d.r, d.fonts, pg, ro)
+	c, omitted, err := render.Page(ctx, d.r, d.fonts, pg, ro)
 	if err != nil {
 		return nil, fmt.Errorf("sarekpdf: page %d: %w", n, err)
 	}
-	return &PageImage{Width: c.W, Height: c.H, Scale: scale, c: c}, nil
+	return &PageImage{Width: c.W, Height: c.H, Scale: scale, Omitted: omitted, c: c}, nil
 }
 
 // WritePNG writes the image as an 8-bit RGB PNG.
